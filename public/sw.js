@@ -1,5 +1,5 @@
 // VilFresh PWA Service Worker — Offline Shell + Free Lock-Screen Push Notifications
-const CACHE_NAME = "vilfresh-app-shell-v3";
+const CACHE_NAME = "vilfresh-app-shell-v4";
 
 self.addEventListener("install", (event) => {
   self.skipWaiting();
@@ -18,7 +18,18 @@ self.addEventListener("install", (event) => {
 });
 
 self.addEventListener("activate", (event) => {
-  event.waitUntil(self.clients.claim());
+  event.waitUntil(
+    caches
+      .keys()
+      .then((keys) =>
+        Promise.all(
+          keys
+            .filter((key) => key !== CACHE_NAME)
+            .map((key) => caches.delete(key))
+        )
+      )
+      .then(() => self.clients.claim())
+  );
 });
 
 self.addEventListener("fetch", (event) => {

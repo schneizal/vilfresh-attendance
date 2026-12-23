@@ -17,6 +17,7 @@ import {
   recordKioskAttendanceViaRpc,
   syncOfflineKioskQueue,
 } from "@/lib/attendanceService";
+import { sendKioskHeartbeat } from "@/lib/authService";
 import {
   checkBasicLiveness,
   detectSingleFaceDescriptor,
@@ -37,7 +38,8 @@ interface StatusMessage {
 
 export default function KioskPage() {
   const router = useRouter();
-  const { loading: authLoading, profile, kioskSession } = useAuth();
+  const { loading: authLoading, profile, kioskSession, setKioskSession } =
+    useAuth();
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const lastScanRef = useRef<number>(0);
@@ -138,6 +140,14 @@ export default function KioskPage() {
 
     const handleOnline = async () => {
       setIsOnline(true);
+      try {
+        const refreshed = kioskSession
+          ? await listKioskEmployees(kioskSession.device_token)
+          : await listEmployees();
+        setEmployees(refreshed);
+      } catch {
+        // Non-fatal on reconnect
+      }
       if (kioskSession) {
         const res = await syncOfflineKioskQueue(kioskSession.device_token);
         setOfflineCount(res.remaining);
@@ -208,6 +218,69 @@ export default function KioskPage() {
       active = false;
     };
   }, [authLoading, kioskSession]);
+
+  // Keep kiosk screen awake while running (Screen Wake Lock API)
+  useEffect(() => {
+    if (typeof navigator === "undefined" || !("wakeLock" in navigator)) return;
+    let wakeLock: WakeLockSentinel | null = null;
+    let disposed = false;
+
+    const acquire = async () => {
+      try {
+        if (document.visibilityState !== "visible" || disposed) return;
+        wakeLock = await navigator.wakeLock.request("screen");
+      } catch {
+        // Ignore browser restrictions (battery saver / unsupported)
+      }
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") void acquire();
+    };
+
+    void acquire();
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => {
+      disposed = true;
+      document.removeEventListener("visibilitychange", handleVisibility);
+      void wakeLock?.release().catch(() => {});
+    };
+  }, []);
+
+  // Auto-sync employee profiles every 5 minutes so newly enrolled staff appear without reloading
+  useEffect(() => {
+    if (authLoading) return;
+    const interval = window.setInterval(async () => {
+      if (!navigator.onLine) return;
+      try {
+        const refreshed = kioskSession
+          ? await listKioskEmployees(kioskSession.device_token)
+          : await listEmployees();
+        setEmployees(refreshed);
+      } catch {
+        // Silent background refresh
+      }
+    }, 5 * 60 * 1000);
+
+    return () => window.clearInterval(interval);
+  }, [authLoading, kioskSession]);
+
+  // 2-minute Kiosk heartbeat for Online/Offline monitoring & instant remote revocation
+  useEffect(() => {
+    if (!kioskSession) return;
+    const ping = async () => {
+      if (!navigator.onLine) return;
+      const active = await sendKioskHeartbeat(kioskSession.device_token);
+      if (!active) {
+        setKioskSession(null);
+        router.replace("/login");
+      }
+    };
+
+    void ping();
+    const interval = window.setInterval(() => void ping(), 2 * 60 * 1000);
+    return () => window.clearInterval(interval);
+  }, [kioskSession, router, setKioskSession]);
 
   useEffect(() => {
     let cancelled = false;

@@ -6,6 +6,7 @@ import { Loader2 } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import {
   pairKioskWithPin,
+  sendPasswordResetEmail,
   signInWithEmailPassword,
   signInWithGoogleOAuth,
   signUpWithEmailPassword,
@@ -45,6 +46,7 @@ export default function LoginPage() {
   const [department, setDepartment] = useState(DEPARTMENTS[0]);
   const [hub, setHub] = useState("");
   const [kioskPin, setKioskPin] = useState("");
+  const [forgotMode, setForgotMode] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
@@ -138,6 +140,26 @@ export default function LoginPage() {
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Invalid or expired 6-digit PIN."
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleForgotPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    setInfo(null);
+    try {
+      await sendPasswordResetEmail(email);
+      setInfo(
+        "Password reset link sent. Check your inbox (and spam folder) to set a new password."
+      );
+      setForgotMode(false);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Could not send reset email."
       );
     } finally {
       setBusy(false);
@@ -276,57 +298,111 @@ export default function LoginPage() {
 
       {tab === "signin" && (
         <div className="space-y-4">
-          <button
-            type="button"
-            onClick={() => void handleGoogleSignIn()}
-            className="w-full rounded-lg border border-gray-300 bg-white py-2.5 text-sm font-medium text-gray-800 transition hover:bg-gray-50"
-          >
-            Continue with Google (Gmail)
-          </button>
+          {forgotMode ? (
+            <form onSubmit={handleForgotPassword} className="space-y-3.5">
+              <p className="text-xs text-gray-500">
+                Enter your registered email and we&apos;ll send a password reset
+                link.
+              </p>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-gray-700">
+                  Email
+                </label>
+                <input
+                  type="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="name@vilfresh.in"
+                  className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-green-600 focus:outline-none"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={busy}
+                className="w-full rounded-lg bg-green-600 py-2.5 text-sm font-medium text-white hover:bg-green-700 disabled:opacity-50"
+              >
+                {busy ? "Sending..." : "Send Reset Link"}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setForgotMode(false);
+                  setError(null);
+                }}
+                className="w-full text-xs text-gray-500 hover:text-gray-900"
+              >
+                Back to Sign In
+              </button>
+            </form>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => void handleGoogleSignIn()}
+                className="w-full rounded-lg border border-gray-300 bg-white py-2.5 text-sm font-medium text-gray-800 transition hover:bg-gray-50"
+              >
+                Continue with Google (Gmail)
+              </button>
 
-          <div className="flex items-center gap-3 text-xs text-gray-400">
-            <div className="h-px flex-1 bg-gray-200" />
-            <span>or</span>
-            <div className="h-px flex-1 bg-gray-200" />
-          </div>
+              <div className="flex items-center gap-3 text-xs text-gray-400">
+                <div className="h-px flex-1 bg-gray-200" />
+                <span>or</span>
+                <div className="h-px flex-1 bg-gray-200" />
+              </div>
 
-          <form onSubmit={handleSignIn} className="space-y-3.5">
-            <div>
-              <label className="mb-1 block text-xs font-medium text-gray-700">
-                Email
-              </label>
-              <input
-                type="email"
-                required
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="name@vilfresh.in"
-                className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-green-600 focus:outline-none"
-              />
-            </div>
+              <form onSubmit={handleSignIn} className="space-y-3.5">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-gray-700">
+                    Email
+                  </label>
+                  <input
+                    type="email"
+                    required
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="name@vilfresh.in"
+                    className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-green-600 focus:outline-none"
+                  />
+                </div>
 
-            <div>
-              <label className="mb-1 block text-xs font-medium text-gray-700">
-                Password
-              </label>
-              <input
-                type="password"
-                required
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="••••••••"
-                className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-green-600 focus:outline-none"
-              />
-            </div>
+                <div>
+                  <div className="mb-1 flex items-center justify-between">
+                    <label className="block text-xs font-medium text-gray-700">
+                      Password
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setForgotMode(true);
+                        setError(null);
+                        setInfo(null);
+                      }}
+                      className="text-xs font-medium text-green-700 hover:underline"
+                    >
+                      Forgot password?
+                    </button>
+                  </div>
+                  <input
+                    type="password"
+                    required
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="••••••••"
+                    className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-green-600 focus:outline-none"
+                  />
+                </div>
 
-            <button
-              type="submit"
-              disabled={busy}
-              className="w-full rounded-lg bg-green-600 py-2.5 text-sm font-medium text-white hover:bg-green-700 disabled:opacity-50"
-            >
-              {busy ? "Signing in..." : "Sign In"}
-            </button>
-          </form>
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="w-full rounded-lg bg-green-600 py-2.5 text-sm font-medium text-white hover:bg-green-700 disabled:opacity-50"
+                >
+                  {busy ? "Signing in..." : "Sign In"}
+                </button>
+              </form>
+            </>
+          )}
         </div>
       )}
 

@@ -18,8 +18,6 @@ interface StoredPushSub {
   endpoint: string;
   p256dh: string;
   auth: string;
-  user_role: string;
-  employee_id: string | null;
 }
 
 export async function POST(request: Request) {
@@ -47,7 +45,6 @@ export async function POST(request: Request) {
     webpush.setVapidDetails(subject, publicKey, privateKey);
 
     const payload = (await request.json()) as PushRequestBody;
-    const supabase = createClient(supabaseUrl, supabaseKey);
 
     // Require either a valid authenticated user JWT OR an active paired kiosk token
     const authHeader = request.headers.get("authorization") || "";
@@ -55,6 +52,13 @@ export async function POST(request: Request) {
       ? authHeader.slice(7).trim()
       : "";
     const kioskToken = (request.headers.get("x-kiosk-token") || "").trim();
+
+    const supabase = createClient(supabaseUrl, supabaseKey, {
+      auth: { persistSession: false, autoRefreshToken: false },
+      global: {
+        headers: bearerToken ? { Authorization: `Bearer ${bearerToken}` } : {},
+      },
+    });
 
     let authorized = false;
     if (bearerToken) {
@@ -77,42 +81,24 @@ export async function POST(request: Request) {
       );
     }
 
-    const { data, error } = await supabase
-      .from("push_subscriptions")
-      .select("id, endpoint, p256dh, auth, user_role, employee_id")
-      .eq("is_active", true);
+    const { data, error } = await supabase.rpc("get_push_targets_for_dispatch", {
+      p_event_type: payload.eventType,
+      p_employee_id: payload.employeeId ?? null,
+      p_target_endpoint: payload.targetEndpoint ?? null,
+      p_kiosk_token: kioskToken || null,
+    });
 
     if (error) {
+      const status = error.message.toLowerCase().includes("unauthorized")
+        ? 401
+        : 500;
       return NextResponse.json(
         { ok: false, error: error.message },
-        { status: 500 }
+        { status }
       );
     }
 
-    const allSubs = (data ?? []) as StoredPushSub[];
-
-    // Select target devices based on event type
-    const targets = allSubs.filter((sub) => {
-      if (payload.eventType === "test") {
-        if (payload.targetEndpoint) {
-          return sub.endpoint === payload.targetEndpoint;
-        }
-        return true;
-      }
-      // Owners and Admins receive all late alerts and remote exceptions
-      if (sub.user_role === "owner" || sub.user_role === "admin") {
-        return true;
-      }
-      // Employees receive late alerts about themselves
-      if (
-        payload.eventType === "late_alert" &&
-        payload.employeeId &&
-        sub.employee_id === payload.employeeId
-      ) {
-        return true;
-      }
-      return false;
-    });
+    const targets = (data ?? []) as StoredPushSub[];
 
     let sent = 0;
     let failed = 0;
@@ -153,10 +139,10 @@ export async function POST(request: Request) {
     );
 
     if (expiredIds.length > 0) {
-      await supabase
-        .from("push_subscriptions")
-        .update({ is_active: false })
-        .in("id", expiredIds);
+      await supabase.rpc("deactivate_expired_push_subscriptions", {
+        p_ids: expiredIds,
+        p_kiosk_token: kioskToken || null,
+      });
     }
 
     return NextResponse.json({

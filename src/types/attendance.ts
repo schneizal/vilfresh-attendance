@@ -39,6 +39,8 @@ export interface Employee {
 export type AttendanceStatus = "present" | "late" | "half_day";
 export type EntryMethod = "face_kiosk" | "manual_admin";
 export type ExceptionApprovalStatus = "pending" | "approved" | "rejected";
+export type LeaveType = "paid_leave" | "sick_leave" | "unpaid_leave" | "holiday";
+export type LeaveScope = "employee" | "company";
 
 export interface AttendanceLog {
   id: string;
@@ -55,6 +57,7 @@ export interface AttendanceLog {
   location_accuracy_m?: number | null;
   location_label?: string | null;
   entry_method: EntryMethod;
+  notes?: string | null;
   created_at: string;
   employee?: Pick<
     Employee,
@@ -84,10 +87,29 @@ export interface ExceptionAttendanceLog {
   >;
 }
 
+export interface AttendanceLeave {
+  id: string;
+  leave_date: string; // YYYY-MM-DD
+  scope: LeaveScope;
+  employee_id?: string | null;
+  leave_type: LeaveType;
+  note?: string | null;
+  created_by?: string | null;
+  created_at: string;
+  employee?: Pick<Employee, "employee_code" | "full_name" | "department">;
+}
+
+export interface AppSettings {
+  id: number;
+  late_grace_minutes: number;
+  updated_at?: string;
+  updated_by?: string | null;
+}
+
 export interface NotificationLog {
   id: string;
   employee_id?: string | null;
-  channel: "in_app" | "email" | "sms" | "whatsapp";
+  channel: "in_app" | "push" | "email" | "sms" | "whatsapp";
   recipient: string;
   event_type: "check_in" | "check_out" | "late_alert" | "daily_summary";
   message: string;
@@ -104,6 +126,41 @@ export interface EmployeeLateRecord {
   lateCount: number;
   totalLateMinutes: number;
   punctualityPct: number;
+}
+
+export interface PayrollSummaryRow {
+  employeeCode: string;
+  fullName: string;
+  department: string;
+  hubLocation: string;
+  shift: string;
+  scheduledDays: number;
+  hubPresentDays: number;
+  approvedRemoteDays: number;
+  paidLeaveOrHolidayDays: number;
+  unpaidLeaveDays: number;
+  absentDays: number;
+  timesLate: number;
+  totalLateMinutes: number;
+  totalHoursWorked: number;
+  overtimeHours: number;
+}
+
+export interface PayrollDetailedRow {
+  date: string;
+  employeeCode: string;
+  fullName: string;
+  department: string;
+  hubLocation: string;
+  source: string;
+  location: string;
+  checkIn: string;
+  checkOut: string;
+  status: string;
+  lateMinutes: number;
+  hoursWorked: number;
+  overtimeHours: number;
+  notes: string;
 }
 
 export interface RecognitionResult {

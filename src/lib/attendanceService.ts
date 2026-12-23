@@ -1,16 +1,21 @@
+import { createAccountInvite, getAppSettings, recordAuditEntry } from "@/lib/authService";
 import type { GeoLocationData } from "@/lib/locationService";
 import { dispatchPushAlert } from "@/lib/pushService";
 import { getSupabaseClient, isSupabaseConfigured } from "@/lib/supabase";
 import {
   DEFAULT_WORKING_DAYS,
   type AttendanceActionResult,
+  type AttendanceLeave,
   type AttendanceLog,
   type AttendanceStatus,
   type Employee,
   type EmployeeLateRecord,
   type ExceptionApprovalStatus,
   type ExceptionAttendanceLog,
+  type LeaveType,
   type NotificationLog,
+  type PayrollDetailedRow,
+  type PayrollSummaryRow,
   type Weekday,
 } from "@/types/attendance";
 
@@ -191,8 +196,19 @@ export async function listAttendanceRange(
 
 // Minimum time (ms) between check-in and check-out to prevent accidental double-scans
 const CHECKOUT_COOLDOWN_MS = 5 * 60 * 1000; // 5 minutes
-// Grace window (minutes) after scheduled shift_start before marking Late
-const LATE_GRACE_MINUTES = 15;
+// Default grace window (minutes) after scheduled shift_start before marking Late
+const DEFAULT_LATE_GRACE_MINUTES = 15;
+
+export async function fetchLateGraceMinutes(): Promise<number> {
+  try {
+    const settings = await getAppSettings();
+    return Number.isFinite(settings.late_grace_minutes)
+      ? settings.late_grace_minutes
+      : DEFAULT_LATE_GRACE_MINUTES;
+  } catch {
+    return DEFAULT_LATE_GRACE_MINUTES;
+  }
+}
 
 function getTodayDateString(): string {
   const now = new Date();
@@ -219,17 +235,21 @@ function formatClock(timeStr: string): string {
   return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
-export function computeLateness(shiftStart: string): {
+export function computeLateness(
+  shiftStart: string,
+  graceMinutes = DEFAULT_LATE_GRACE_MINUTES,
+  referenceDate?: Date
+): {
   status: AttendanceStatus;
   lateMinutes: number;
 } {
-  const now = new Date();
+  const ref = referenceDate ?? new Date();
   const [hours = 6, minutes = 0] = shiftStart.split(":").map(Number);
-  const scheduled = new Date(now);
+  const scheduled = new Date(ref);
   scheduled.setHours(hours, minutes, 0, 0);
 
-  const diffMins = Math.floor((now.getTime() - scheduled.getTime()) / 60000);
-  if (diffMins > LATE_GRACE_MINUTES) {
+  const diffMins = Math.floor((ref.getTime() - scheduled.getTime()) / 60000);
+  if (diffMins > graceMinutes) {
     return { status: "late", lateMinutes: diffMins };
   }
   return { status: "present", lateMinutes: 0 };
@@ -509,6 +529,94 @@ export async function updateEmployeeSchedule(
   return updatedEmp;
 }
 
+export async function updateEmployeeProfile(
+  employeeId: string,
+  input: {
+    full_name?: string;
+    email?: string | null;
+    phone?: string | null;
+    department?: string;
+    hub_location?: string;
+    shift_start?: string;
+    shift_end?: string;
+    working_days?: Weekday[];
+    face_descriptors?: number[][];
+  }
+): Promise<Employee> {
+  const payload: Record<string, unknown> = {};
+  if (input.full_name !== undefined) payload.full_name = input.full_name.trim();
+  if (input.email !== undefined) {
+    payload.email = input.email ? input.email.trim().toLowerCase() : null;
+  }
+  if (input.phone !== undefined) {
+    payload.phone = input.phone ? input.phone.trim() : null;
+  }
+  if (input.department !== undefined) payload.department = input.department;
+  if (input.hub_location !== undefined) {
+    payload.hub_location = input.hub_location.trim();
+  }
+  if (input.shift_start !== undefined) payload.shift_start = input.shift_start;
+  if (input.shift_end !== undefined) payload.shift_end = input.shift_end;
+  if (input.working_days !== undefined) {
+    payload.working_days =
+      input.working_days.length > 0
+        ? input.working_days
+        : [...DEFAULT_WORKING_DAYS];
+  }
+  if (input.face_descriptors !== undefined) {
+    payload.face_descriptors = input.face_descriptors;
+  }
+
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    const { data, error } = await supabase
+      .from("employees")
+      .update(payload)
+      .eq("id", employeeId)
+      .select("*")
+      .single();
+    if (error) throw new Error(error.message);
+    const updated = normalizeEmployee(data as Employee);
+
+    if (input.email && input.email.trim()) {
+      try {
+        await createAccountInvite({
+          email: input.email.trim(),
+          full_name: updated.full_name,
+          role: "employee",
+          employee_id: updated.id,
+        });
+      } catch {
+        // Non-fatal if invite already exists or email already linked
+      }
+    }
+
+    await recordAuditEntry(
+      input.face_descriptors ? "rescan_employee_face" : "edit_employee",
+      `${updated.full_name} (${updated.employee_code})`,
+      {
+        updated_fields: Object.keys(payload),
+      }
+    );
+
+    return updated;
+  }
+
+  const employees = readLocal<Employee>(LOCAL_EMPLOYEES_KEY);
+  let updatedEmp: Employee | null = null;
+  const next = employees.map((e) => {
+    if (e.id !== employeeId) return e;
+    updatedEmp = normalizeEmployee({
+      ...e,
+      ...payload,
+    } as Employee);
+    return updatedEmp;
+  });
+  writeLocal(LOCAL_EMPLOYEES_KEY, next);
+  if (!updatedEmp) throw new Error("Employee not found.");
+  return updatedEmp;
+}
+
 export async function deactivateEmployee(id: string): Promise<void> {
   const supabase = getSupabaseClient();
   if (supabase) {
@@ -533,7 +641,8 @@ async function createLateNotification(
   employee: Employee,
   lateMinutes: number,
   checkInIso: string,
-  isRemote: boolean
+  isRemote: boolean,
+  extra?: { locationLabel?: string; reason?: string }
 ): Promise<void> {
   const checkInClock = new Date(checkInIso).toLocaleTimeString([], {
     hour: "2-digit",
@@ -541,9 +650,12 @@ async function createLateNotification(
   });
   const scheduledClock = formatClock(employee.shift_start);
   const recipient = employee.email || employee.phone || employee.employee_code;
-  const message = `${employee.full_name} (${employee.employee_code}) checked in ${lateMinutes} min late at ${checkInClock} (scheduled ${scheduledClock})${
-    isRemote ? " via Remote Check-In" : ""
-  }.`;
+  const remoteDetail = isRemote
+    ? ` via Remote Check-In${extra?.locationLabel ? ` at ${extra.locationLabel}` : ""}${
+        extra?.reason ? ` (${extra.reason})` : ""
+      }`
+    : "";
+  const message = `${employee.full_name} (${employee.employee_code}) checked in ${lateMinutes} min late at ${checkInClock} (scheduled ${scheduledClock})${remoteDetail}.`;
 
   const supabase = getSupabaseClient();
   if (supabase) {
@@ -783,7 +895,11 @@ export async function recordFaceAttendance(
     if (fetchError) throw new Error(fetchError.message);
 
     if (!existing) {
-      const { status, lateMinutes } = computeLateness(employee.shift_start);
+      const graceMins = await fetchLateGraceMinutes();
+      const { status, lateMinutes } = computeLateness(
+        employee.shift_start,
+        graceMins
+      );
       const { data: inserted, error: insertError } = await supabase
         .from("attendance_logs")
         .insert({
@@ -858,7 +974,11 @@ export async function recordFaceAttendance(
   );
 
   if (existingIndex === -1) {
-    const { status, lateMinutes } = computeLateness(employee.shift_start);
+    const graceMins = await fetchLateGraceMinutes();
+    const { status, lateMinutes } = computeLateness(
+      employee.shift_start,
+      graceMins
+    );
     const created: AttendanceLog = {
       id: crypto.randomUUID(),
       employee_id: employee.id,
@@ -983,7 +1103,11 @@ export async function recordRemoteExceptionAttendance(
     if (fetchError) throw new Error(fetchError.message);
 
     if (!existing) {
-      const { status, lateMinutes } = computeLateness(employee.shift_start);
+      const graceMins = await fetchLateGraceMinutes();
+      const { status, lateMinutes } = computeLateness(
+        employee.shift_start,
+        graceMins
+      );
       const { data: inserted, error: insertError } = await supabase
         .from("exception_attendance_logs")
         .insert({
@@ -1005,7 +1129,10 @@ export async function recordRemoteExceptionAttendance(
       if (insertError) throw new Error(insertError.message);
 
       if (status === "late") {
-        await createLateNotification(employee, lateMinutes, nowIso, true);
+        await createLateNotification(employee, lateMinutes, nowIso, true, {
+          locationLabel: location.label,
+          reason: cleanReason,
+        });
       } else if (typeof window !== "undefined") {
         void dispatchPushAlert({
           eventType: "remote_exception",
@@ -1132,4 +1259,497 @@ export async function updateExceptionApproval(
     (log) => (log.id === id ? { ...log, approval_status } : log)
   );
   writeLocal(LOCAL_EXCEPTION_LOGS_KEY, logs);
+}
+
+// ============================================================================
+// Manual Attendance Entry / Correction (with Audit Trail)
+// ============================================================================
+
+function toIstIso(dateStr: string, timeHHMM: string): string {
+  const clean = timeHHMM.trim().slice(0, 5);
+  return new Date(`${dateStr}T${clean}:00+05:30`).toISOString();
+}
+
+export async function manualUpsertAttendanceLog(input: {
+  logId?: string;
+  employee: Employee;
+  attendance_date: string;
+  check_in_time: string; // HH:MM
+  check_out_time?: string | null; // HH:MM
+  notes?: string;
+}): Promise<AttendanceLog> {
+  const checkInIso = toIstIso(input.attendance_date, input.check_in_time);
+  const checkOutIso =
+    input.check_out_time && input.check_out_time.trim()
+      ? toIstIso(input.attendance_date, input.check_out_time)
+      : null;
+
+  if (
+    checkOutIso &&
+    new Date(checkOutIso).getTime() <= new Date(checkInIso).getTime()
+  ) {
+    throw new Error("Check-out time must be after check-in time.");
+  }
+
+  const graceMins = await fetchLateGraceMinutes();
+  const { status, lateMinutes } = computeLateness(
+    input.employee.shift_start,
+    graceMins,
+    new Date(checkInIso)
+  );
+  const cleanNotes = input.notes?.trim() || null;
+
+  const supabase = getSupabaseClient();
+  if (!supabase) {
+    throw new Error("Supabase is not configured.");
+  }
+
+  let saved: AttendanceLog;
+  if (input.logId) {
+    const { data, error } = await supabase
+      .from("attendance_logs")
+      .update({
+        check_in_at: checkInIso,
+        check_out_at: checkOutIso,
+        status,
+        late_minutes: lateMinutes,
+        entry_method: "manual_admin",
+        notes: cleanNotes,
+      })
+      .eq("id", input.logId)
+      .select("*")
+      .single();
+    if (error) throw new Error(error.message);
+    saved = data as AttendanceLog;
+  } else {
+    const { data, error } = await supabase
+      .from("attendance_logs")
+      .upsert(
+        {
+          employee_id: input.employee.id,
+          attendance_date: input.attendance_date,
+          check_in_at: checkInIso,
+          check_out_at: checkOutIso,
+          status,
+          late_minutes: lateMinutes,
+          confidence_score: null,
+          hub_location: input.employee.hub_location,
+          entry_method: "manual_admin",
+          notes: cleanNotes,
+        },
+        { onConflict: "employee_id,attendance_date" }
+      )
+      .select("*")
+      .single();
+    if (error) throw new Error(error.message);
+    saved = data as AttendanceLog;
+  }
+
+  await recordAuditEntry(
+    input.logId ? "edit_attendance_log" : "manual_attendance_entry",
+    `${input.employee.full_name} (${input.employee.employee_code}) · ${input.attendance_date}`,
+    {
+      check_in: input.check_in_time,
+      check_out: input.check_out_time || null,
+      status,
+      late_minutes: lateMinutes,
+      notes: cleanNotes,
+    }
+  );
+
+  return saved;
+}
+
+// ============================================================================
+// Leaves & Company Holidays
+// ============================================================================
+
+export async function listLeavesForDate(
+  date: string
+): Promise<AttendanceLeave[]> {
+  const supabase = getSupabaseClient();
+  if (!supabase) return [];
+  const { data, error } = await supabase
+    .from("attendance_leaves")
+    .select("*, employee:employees(employee_code, full_name, department)")
+    .eq("leave_date", date)
+    .order("scope", { ascending: true })
+    .order("created_at", { ascending: false });
+  if (error) throw new Error(error.message);
+  return (data ?? []) as AttendanceLeave[];
+}
+
+export async function listLeavesRange(
+  startDate: string,
+  endDate: string
+): Promise<AttendanceLeave[]> {
+  const supabase = getSupabaseClient();
+  if (!supabase) return [];
+  const { data, error } = await supabase
+    .from("attendance_leaves")
+    .select("*, employee:employees(employee_code, full_name, department)")
+    .gte("leave_date", startDate)
+    .lte("leave_date", endDate)
+    .order("leave_date", { ascending: false });
+  if (error) throw new Error(error.message);
+  return (data ?? []) as AttendanceLeave[];
+}
+
+export async function listMyLeaves(
+  employeeId: string
+): Promise<AttendanceLeave[]> {
+  const supabase = getSupabaseClient();
+  if (!supabase) return [];
+  const { data, error } = await supabase
+    .from("attendance_leaves")
+    .select("*")
+    .or(`scope.eq.company,employee_id.eq.${employeeId}`)
+    .order("leave_date", { ascending: false })
+    .limit(30);
+  if (error) throw new Error(error.message);
+  return (data ?? []) as AttendanceLeave[];
+}
+
+export async function createLeaveOrHoliday(input: {
+  leave_date: string;
+  scope: "employee" | "company";
+  employee_id?: string | null;
+  leave_type: LeaveType;
+  note?: string;
+}): Promise<AttendanceLeave> {
+  const supabase = getSupabaseClient();
+  if (!supabase) throw new Error("Supabase is not configured.");
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+
+  const { data, error } = await supabase
+    .from("attendance_leaves")
+    .insert({
+      leave_date: input.leave_date,
+      scope: input.scope,
+      employee_id: input.scope === "company" ? null : input.employee_id ?? null,
+      leave_type: input.scope === "company" ? "holiday" : input.leave_type,
+      note: input.note?.trim() || null,
+      created_by: user?.id ?? null,
+    })
+    .select("*, employee:employees(employee_code, full_name, department)")
+    .single();
+  if (error) throw new Error(error.message);
+
+  const created = data as AttendanceLeave;
+  await recordAuditEntry(
+    input.scope === "company" ? "mark_holiday" : "mark_leave",
+    input.scope === "company"
+      ? `Company Holiday · ${input.leave_date}`
+      : `${created.employee?.full_name ?? "Employee"} · ${input.leave_date}`,
+    { leave_type: created.leave_type, note: created.note }
+  );
+
+  return created;
+}
+
+export async function deleteLeaveOrHoliday(
+  id: string,
+  label: string
+): Promise<void> {
+  const supabase = getSupabaseClient();
+  if (!supabase) throw new Error("Supabase is not configured.");
+  const { error } = await supabase
+    .from("attendance_leaves")
+    .delete()
+    .eq("id", id);
+  if (error) throw new Error(error.message);
+
+  await recordAuditEntry("remove_leave_or_holiday", label, { id });
+}
+
+// ============================================================================
+// Enhanced Payroll Export (Summary + Detailed with Remote, Leaves & Overtime)
+// ============================================================================
+
+export async function listApprovedExceptionsRange(
+  startDate: string,
+  endDate: string
+): Promise<ExceptionAttendanceLog[]> {
+  const supabase = getSupabaseClient();
+  if (!supabase) return [];
+  const { data, error } = await supabase
+    .from("exception_attendance_logs")
+    .select(
+      "*, employee:employees(employee_code, full_name, department, hub_location)"
+    )
+    .eq("approval_status", "approved")
+    .gte("attendance_date", startDate)
+    .lte("attendance_date", endDate)
+    .order("attendance_date", { ascending: false })
+    .order("check_in_at", { ascending: false });
+  if (error) throw new Error(error.message);
+  return (data ?? []) as ExceptionAttendanceLog[];
+}
+
+function getScheduledShiftHours(shiftStart: string, shiftEnd: string): number {
+  const [sh = 6, sm = 0] = shiftStart.split(":").map(Number);
+  const [eh = 14, em = 0] = shiftEnd.split(":").map(Number);
+  let diffMins = eh * 60 + em - (sh * 60 + sm);
+  if (diffMins <= 0) diffMins += 24 * 60;
+  return diffMins / 60;
+}
+
+function computeWorkedHours(
+  checkInIso?: string | null,
+  checkOutIso?: string | null
+): number {
+  if (!checkInIso || !checkOutIso) return 0;
+  const diffMs =
+    new Date(checkOutIso).getTime() - new Date(checkInIso).getTime();
+  if (!Number.isFinite(diffMs) || diffMs <= 0) return 0;
+  return Number((diffMs / 3600000).toFixed(2));
+}
+
+function listIsoDatesBetween(startDate: string, endDate: string): string[] {
+  const dates: string[] = [];
+  const [sy, sm, sd] = startDate.split("-").map(Number);
+  const [ey, em, ed] = endDate.split("-").map(Number);
+  const cursor = new Date(sy, (sm || 1) - 1, sd || 1);
+  const end = new Date(ey, (em || 1) - 1, ed || 1);
+  if (cursor > end) return dates;
+
+  let guard = 0;
+  while (cursor <= end && guard < 370) {
+    const y = cursor.getFullYear();
+    const m = String(cursor.getMonth() + 1).padStart(2, "0");
+    const d = String(cursor.getDate()).padStart(2, "0");
+    dates.push(`${y}-${m}-${d}`);
+    cursor.setDate(cursor.getDate() + 1);
+    guard += 1;
+  }
+  return dates;
+}
+
+function fmtShortTime(iso?: string | null): string {
+  if (!iso) return "";
+  return new Date(iso).toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+export async function buildPayrollExportData(
+  startDate: string,
+  endDate: string
+): Promise<{
+  summary: PayrollSummaryRow[];
+  detailed: PayrollDetailedRow[];
+}> {
+  if (startDate > endDate) {
+    throw new Error("From Date must be on or before To Date.");
+  }
+
+  const [employees, hubLogs, remoteLogs, leaves] = await Promise.all([
+    listEmployees(),
+    listAttendanceRange(startDate, endDate),
+    listApprovedExceptionsRange(startDate, endDate),
+    listLeavesRange(startDate, endDate),
+  ]);
+
+  const allDates = listIsoDatesBetween(startDate, endDate);
+  const companyHolidayDates = new Set(
+    leaves.filter((l) => l.scope === "company").map((l) => l.leave_date)
+  );
+  const empById = new Map(employees.map((e) => [e.id, e]));
+
+  const hubByEmpDate = new Map<string, AttendanceLog>();
+  for (const log of hubLogs) {
+    hubByEmpDate.set(`${log.employee_id}:${log.attendance_date}`, log);
+  }
+  const remoteByEmpDate = new Map<string, ExceptionAttendanceLog>();
+  for (const log of remoteLogs) {
+    remoteByEmpDate.set(`${log.employee_id}:${log.attendance_date}`, log);
+  }
+  const leaveByEmpDate = new Map<string, AttendanceLeave>();
+  for (const l of leaves) {
+    if (l.scope === "employee" && l.employee_id) {
+      leaveByEmpDate.set(`${l.employee_id}:${l.leave_date}`, l);
+    }
+  }
+
+  const summary: PayrollSummaryRow[] = employees.map((emp) => {
+    const shiftHours = getScheduledShiftHours(emp.shift_start, emp.shift_end);
+    let scheduledDays = 0;
+    let hubPresentDays = 0;
+    let approvedRemoteDays = 0;
+    let paidLeaveOrHolidayDays = 0;
+    let unpaidLeaveDays = 0;
+    let absentDays = 0;
+    let timesLate = 0;
+    let totalLateMinutes = 0;
+    let totalHoursWorked = 0;
+    let overtimeHours = 0;
+
+    for (const dateStr of allDates) {
+      const weekday = getWeekdayForIsoDate(dateStr);
+      const isScheduled = emp.working_days.includes(weekday);
+      if (isScheduled) scheduledDays += 1;
+
+      const key = `${emp.id}:${dateStr}`;
+      const hub = hubByEmpDate.get(key);
+      const remote = remoteByEmpDate.get(key);
+      const empLeave = leaveByEmpDate.get(key);
+      const isHoliday = companyHolidayDates.has(dateStr);
+
+      if (hub) {
+        hubPresentDays += 1;
+        if (hub.status === "late") {
+          timesLate += 1;
+          totalLateMinutes += hub.late_minutes ?? 0;
+        }
+        const worked = computeWorkedHours(hub.check_in_at, hub.check_out_at);
+        totalHoursWorked += worked;
+        if (worked > shiftHours) overtimeHours += worked - shiftHours;
+      } else if (remote) {
+        approvedRemoteDays += 1;
+        if (remote.status === "late") {
+          timesLate += 1;
+          totalLateMinutes += remote.late_minutes ?? 0;
+        }
+        const worked = computeWorkedHours(
+          remote.check_in_at,
+          remote.check_out_at
+        );
+        totalHoursWorked += worked;
+        if (worked > shiftHours) overtimeHours += worked - shiftHours;
+      } else if (isHoliday) {
+        if (isScheduled) paidLeaveOrHolidayDays += 1;
+      } else if (empLeave) {
+        if (empLeave.leave_type === "unpaid_leave") {
+          if (isScheduled) unpaidLeaveDays += 1;
+        } else {
+          if (isScheduled) paidLeaveOrHolidayDays += 1;
+        }
+      } else if (isScheduled) {
+        absentDays += 1;
+      }
+    }
+
+    return {
+      employeeCode: emp.employee_code,
+      fullName: emp.full_name,
+      department: emp.department,
+      hubLocation: emp.hub_location,
+      shift: `${emp.shift_start.slice(0, 5)}-${emp.shift_end.slice(0, 5)}`,
+      scheduledDays,
+      hubPresentDays,
+      approvedRemoteDays,
+      paidLeaveOrHolidayDays,
+      unpaidLeaveDays,
+      absentDays,
+      timesLate,
+      totalLateMinutes,
+      totalHoursWorked: Number(totalHoursWorked.toFixed(2)),
+      overtimeHours: Number(overtimeHours.toFixed(2)),
+    };
+  });
+
+  const detailed: PayrollDetailedRow[] = [];
+
+  for (const log of hubLogs) {
+    const emp = empById.get(log.employee_id);
+    const shiftHours = emp
+      ? getScheduledShiftHours(emp.shift_start, emp.shift_end)
+      : 8;
+    const worked = computeWorkedHours(log.check_in_at, log.check_out_at);
+    const overtime = worked > shiftHours ? Number((worked - shiftHours).toFixed(2)) : 0;
+
+    detailed.push({
+      date: log.attendance_date,
+      employeeCode: log.employee?.employee_code ?? emp?.employee_code ?? "",
+      fullName: log.employee?.full_name ?? emp?.full_name ?? "",
+      department: log.employee?.department ?? emp?.department ?? "",
+      hubLocation: log.hub_location ?? emp?.hub_location ?? "",
+      source:
+        log.entry_method === "manual_admin" ? "Manual (Admin)" : "Hub Kiosk",
+      location: log.location_label ?? log.hub_location ?? "",
+      checkIn: fmtShortTime(log.check_in_at),
+      checkOut: fmtShortTime(log.check_out_at),
+      status: log.status,
+      lateMinutes: log.late_minutes ?? 0,
+      hoursWorked: worked,
+      overtimeHours: overtime,
+      notes: log.notes ?? "",
+    });
+  }
+
+  for (const log of remoteLogs) {
+    const emp = empById.get(log.employee_id);
+    const shiftHours = emp
+      ? getScheduledShiftHours(emp.shift_start, emp.shift_end)
+      : 8;
+    const worked = computeWorkedHours(log.check_in_at, log.check_out_at);
+    const overtime = worked > shiftHours ? Number((worked - shiftHours).toFixed(2)) : 0;
+
+    detailed.push({
+      date: log.attendance_date,
+      employeeCode: log.employee?.employee_code ?? emp?.employee_code ?? "",
+      fullName: log.employee?.full_name ?? emp?.full_name ?? "",
+      department: log.employee?.department ?? emp?.department ?? "",
+      hubLocation: emp?.hub_location ?? "",
+      source: "Remote (Approved)",
+      location: log.location_label ?? "",
+      checkIn: fmtShortTime(log.check_in_at),
+      checkOut: fmtShortTime(log.check_out_at),
+      status: log.status,
+      lateMinutes: log.late_minutes ?? 0,
+      hoursWorked: worked,
+      overtimeHours: overtime,
+      notes: log.reason ?? "",
+    });
+  }
+
+  for (const leave of leaves) {
+    if (leave.scope === "company") {
+      detailed.push({
+        date: leave.leave_date,
+        employeeCode: "ALL",
+        fullName: "Company Holiday",
+        department: "All Departments",
+        hubLocation: "All Hubs",
+        source: "Holiday",
+        location: "",
+        checkIn: "",
+        checkOut: "",
+        status: "holiday",
+        lateMinutes: 0,
+        hoursWorked: 0,
+        overtimeHours: 0,
+        notes: leave.note ?? "",
+      });
+    } else {
+      const emp = leave.employee_id ? empById.get(leave.employee_id) : undefined;
+      detailed.push({
+        date: leave.leave_date,
+        employeeCode: leave.employee?.employee_code ?? emp?.employee_code ?? "",
+        fullName: leave.employee?.full_name ?? emp?.full_name ?? "",
+        department: leave.employee?.department ?? emp?.department ?? "",
+        hubLocation: emp?.hub_location ?? "",
+        source: "Leave",
+        location: "",
+        checkIn: "",
+        checkOut: "",
+        status: leave.leave_type,
+        lateMinutes: 0,
+        hoursWorked: 0,
+        overtimeHours: 0,
+        notes: leave.note ?? "",
+      });
+    }
+  }
+
+  detailed.sort((a, b) =>
+    b.date !== a.date
+      ? b.date.localeCompare(a.date)
+      : a.fullName.localeCompare(b.fullName)
+  );
+
+  return { summary, detailed };
 }

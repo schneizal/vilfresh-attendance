@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Loader2 } from "lucide-react";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { ListSkeleton } from "@/components/Skeleton";
 import { useAuth } from "@/context/AuthContext";
 import {
   generateKioskPairingPin,
@@ -22,9 +24,13 @@ export default function KiosksManagementPage() {
   const [latestPin, setLatestPin] = useState<KioskPairingCode | null>(null);
   const [activeCodes, setActiveCodes] = useState<KioskPairingCode[]>([]);
   const [devices, setDevices] = useState<KioskDevice[]>([]);
+  const [fetching, setFetching] = useState(true);
+  const [revokeTarget, setRevokeTarget] = useState<KioskDevice | null>(null);
+  const [revoking, setRevoking] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
+    setFetching(true);
     try {
       const [codes, devs] = await Promise.all([
         listKioskPairingCodes(),
@@ -36,6 +42,8 @@ export default function KiosksManagementPage() {
       setError(
         err instanceof Error ? err.message : "Failed to load kiosk devices."
       );
+    } finally {
+      setFetching(false);
     }
   }, []);
 
@@ -69,21 +77,19 @@ export default function KiosksManagementPage() {
     }
   };
 
-  const handleRevoke = async (device: KioskDevice) => {
-    if (
-      !window.confirm(
-        `Revoke Kiosk "${device.hub_name}"? That device will be locked out immediately.`
-      )
-    ) {
-      return;
-    }
+  const handleConfirmRevoke = async () => {
+    if (!revokeTarget) return;
+    setRevoking(true);
     try {
-      await revokeKioskDevice(device.id, device.hub_name);
+      await revokeKioskDevice(revokeTarget.id, revokeTarget.hub_name);
+      setRevokeTarget(null);
       await loadData();
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Failed to revoke kiosk device."
       );
+    } finally {
+      setRevoking(false);
     }
   };
 
@@ -208,45 +214,83 @@ export default function KiosksManagementPage() {
           Paired Kiosk Devices ({devices.length})
         </h2>
 
-        {devices.length === 0 ? (
+        {fetching ? (
+          <ListSkeleton rows={2} />
+        ) : devices.length === 0 ? (
           <p className="text-xs text-gray-400">No kiosk devices paired yet.</p>
         ) : (
           <ul className="divide-y divide-gray-100">
-            {devices.map((dev) => (
-              <li
-                key={dev.id}
-                className="flex flex-wrap items-center justify-between gap-3 py-3"
-              >
-                <div>
-                  <p className="text-sm font-medium text-gray-900">
-                    {dev.hub_name}{" "}
-                    <span
-                      className={`ml-1.5 text-xs ${
-                        dev.is_active ? "text-green-700" : "text-red-600"
-                      }`}
-                    >
-                      · {dev.is_active ? "Active" : "Revoked"}
-                    </span>
-                  </p>
-                  <p className="text-xs text-gray-400">
-                    Paired {new Date(dev.paired_at).toLocaleString()}
-                  </p>
-                </div>
+            {devices.map((dev) => {
+              const lastSeenMs = dev.last_seen_at
+                ? new Date(dev.last_seen_at).getTime()
+                : 0;
+              const isOnline =
+                dev.is_active &&
+                lastSeenMs > 0 &&
+                Date.now() - lastSeenMs <= 5 * 60 * 1000;
 
-                {dev.is_active && (
-                  <button
-                    type="button"
-                    onClick={() => void handleRevoke(dev)}
-                    className="text-xs font-medium text-red-600 hover:underline"
-                  >
-                    Revoke
-                  </button>
-                )}
-              </li>
-            ))}
+              return (
+                <li
+                  key={dev.id}
+                  className="flex flex-wrap items-center justify-between gap-3 py-3"
+                >
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="text-sm font-medium text-gray-900">
+                        {dev.hub_name}
+                      </p>
+                      {!dev.is_active ? (
+                        <span className="text-xs text-red-600">· Revoked</span>
+                      ) : isOnline ? (
+                        <span className="inline-flex items-center gap-1 text-xs font-medium text-green-700">
+                          <span className="h-2 w-2 rounded-full bg-green-600" />
+                          Online
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 text-xs text-gray-500">
+                          <span className="h-2 w-2 rounded-full bg-gray-300" />
+                          Offline
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-gray-400">
+                      Paired {new Date(dev.paired_at).toLocaleString()}
+                      {dev.last_seen_at
+                        ? ` · Last seen ${new Date(dev.last_seen_at).toLocaleString()}`
+                        : ""}
+                    </p>
+                  </div>
+
+                  {dev.is_active && (
+                    <button
+                      type="button"
+                      onClick={() => setRevokeTarget(dev)}
+                      className="text-xs font-medium text-red-600 hover:underline"
+                    >
+                      Revoke
+                    </button>
+                  )}
+                </li>
+              );
+            })}
           </ul>
         )}
       </div>
+
+      <ConfirmDialog
+        open={Boolean(revokeTarget)}
+        title="Revoke Kiosk Device?"
+        description={
+          revokeTarget
+            ? `Revoke "${revokeTarget.hub_name}"? That device will be locked out of Kiosk Mode immediately.`
+            : ""
+        }
+        confirmLabel="Revoke Device"
+        variant="danger"
+        busy={revoking}
+        onConfirm={() => void handleConfirmRevoke()}
+        onCancel={() => setRevokeTarget(null)}
+      />
     </div>
   );
 }

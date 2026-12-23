@@ -3,15 +3,18 @@
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Loader2 } from "lucide-react";
+import { ListSkeleton } from "@/components/Skeleton";
 import { useAuth } from "@/context/AuthContext";
 import {
   listEmployeeLateRecords,
+  listMyLeaves,
   listNotifications,
   markNotificationRead,
 } from "@/lib/attendanceService";
 import { sendTestPushToThisDevice } from "@/lib/pushService";
 import { getSupabaseClient } from "@/lib/supabase";
 import type {
+  AttendanceLeave,
   AttendanceLog,
   Employee,
   EmployeeLateRecord,
@@ -37,6 +40,7 @@ export default function MyAttendancePage() {
   const [exceptionLogs, setExceptionLogs] = useState<ExceptionAttendanceLog[]>(
     []
   );
+  const [leaves, setLeaves] = useState<AttendanceLeave[]>([]);
   const [fetching, setFetching] = useState(true);
   const [pushFeedback, setPushFeedback] = useState<string | null>(null);
 
@@ -64,13 +68,15 @@ export default function MyAttendancePage() {
         setLateRecord(null);
         setNormalLogs([]);
         setExceptionLogs([]);
+        setLeaves([]);
         setNotifications([]);
         return;
       }
 
-      const [records, alerts, nRes, eRes] = await Promise.all([
+      const [records, alerts, myLeaves, nRes, eRes] = await Promise.all([
         listEmployeeLateRecords(empId),
         listNotifications(empId),
+        listMyLeaves(empId),
         supabase
           .from("attendance_logs")
           .select("*")
@@ -89,6 +95,7 @@ export default function MyAttendancePage() {
       setLateRecord(rec);
       setEmployee(rec?.employee ?? null);
       setNotifications(alerts);
+      setLeaves(myLeaves);
       setNormalLogs((nRes.data ?? []) as AttendanceLog[]);
       setExceptionLogs((eRes.data ?? []) as ExceptionAttendanceLog[]);
     } finally {
@@ -210,7 +217,7 @@ export default function MyAttendancePage() {
           </p>
         )}
         {fetching ? (
-          <p className="text-xs text-gray-400">Loading...</p>
+          <ListSkeleton rows={2} />
         ) : notifications.length === 0 ? (
           <p className="text-xs text-gray-400">
             No late arrival notices — great punctuality!
@@ -262,7 +269,7 @@ export default function MyAttendancePage() {
           Hub Attendance History
         </h2>
         {fetching ? (
-          <p className="text-xs text-gray-400">Loading...</p>
+          <ListSkeleton rows={3} />
         ) : normalLogs.length === 0 ? (
           <p className="text-xs text-gray-400">No hub check-ins yet.</p>
         ) : (
@@ -308,7 +315,7 @@ export default function MyAttendancePage() {
           Remote Check-In Exceptions
         </h2>
         {fetching ? (
-          <p className="text-xs text-gray-400">Loading...</p>
+          <ListSkeleton rows={2} />
         ) : exceptionLogs.length === 0 ? (
           <p className="text-xs text-gray-400">No remote exceptions submitted.</p>
         ) : (
@@ -347,6 +354,37 @@ export default function MyAttendancePage() {
           </ul>
         )}
       </div>
+
+      {leaves.length > 0 && (
+        <div className="space-y-3 border-t border-gray-200 pt-6">
+          <h2 className="text-sm font-semibold text-gray-900">
+            Leaves &amp; Holidays
+          </h2>
+          <ul className="divide-y divide-gray-100 text-sm">
+            {leaves.map((l) => (
+              <li
+                key={l.id}
+                className="flex items-center justify-between py-2.5"
+              >
+                <div>
+                  <p className="font-medium text-gray-900">
+                    {l.leave_date}{" "}
+                    <span className="text-xs font-medium capitalize text-green-700">
+                      · {l.leave_type.replace("_", " ")}
+                    </span>
+                  </p>
+                  {l.note && (
+                    <p className="text-xs text-gray-500">{l.note}</p>
+                  )}
+                </div>
+                <span className="text-xs text-gray-400">
+                  {l.scope === "company" ? "Company" : "Personal"}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
     </div>
   );
 }

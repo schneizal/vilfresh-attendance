@@ -1,4 +1,5 @@
 import { getSupabaseClient } from "@/lib/supabase";
+import type { AppSettings } from "@/types/attendance";
 import type {
   AccountInvite,
   AuditLog,
@@ -100,6 +101,25 @@ export async function signInWithGoogleOAuth(redirectPath = "/login") {
 export async function signOutAuth() {
   const supabase = requireSupabase();
   const { error } = await supabase.auth.signOut();
+  if (error) throw new Error(error.message);
+}
+
+export async function sendPasswordResetEmail(email: string): Promise<void> {
+  const supabase = requireSupabase();
+  const origin =
+    typeof window !== "undefined" ? window.location.origin : "http://localhost:3000";
+  const { error } = await supabase.auth.resetPasswordForEmail(
+    email.trim().toLowerCase(),
+    {
+      redirectTo: `${origin}/reset-password`,
+    }
+  );
+  if (error) throw new Error(error.message);
+}
+
+export async function updateUserPassword(newPassword: string): Promise<void> {
+  const supabase = requireSupabase();
+  const { error } = await supabase.auth.updateUser({ password: newPassword });
   if (error) throw new Error(error.message);
 }
 
@@ -283,6 +303,52 @@ export async function ownerDeactivateAccount(profileId: string): Promise<void> {
     p_target_profile_id: profileId,
   });
   if (error) throw new Error(error.message);
+}
+
+export async function ownerReactivateAccount(
+  profileId: string
+): Promise<UserProfile> {
+  const supabase = requireSupabase();
+  const { data, error } = await supabase.rpc("owner_reactivate_account", {
+    p_target_profile_id: profileId,
+  });
+  if (error) throw new Error(error.message);
+  return data as UserProfile;
+}
+
+export async function getAppSettings(): Promise<AppSettings> {
+  const supabase = getSupabaseClient();
+  if (!supabase) return { id: 1, late_grace_minutes: 15 };
+  const { data, error } = await supabase
+    .from("app_settings")
+    .select("*")
+    .eq("id", 1)
+    .maybeSingle();
+  if (error || !data) return { id: 1, late_grace_minutes: 15 };
+  return data as AppSettings;
+}
+
+export async function ownerUpdateLateGrace(
+  minutes: number
+): Promise<AppSettings> {
+  const supabase = requireSupabase();
+  const { data, error } = await supabase.rpc("owner_update_late_grace", {
+    p_minutes: minutes,
+  });
+  if (error) throw new Error(error.message);
+  return data as AppSettings;
+}
+
+export async function sendKioskHeartbeat(
+  deviceToken: string
+): Promise<boolean> {
+  const supabase = getSupabaseClient();
+  if (!supabase) return true;
+  const { data, error } = await supabase.rpc("kiosk_heartbeat", {
+    p_token: deviceToken,
+  });
+  if (error) return true;
+  return Boolean((data as { active?: boolean } | null)?.active ?? false);
 }
 
 export async function listAuditLogs(): Promise<AuditLog[]> {

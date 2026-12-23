@@ -3,14 +3,19 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Check, Loader2, Trash2, X } from "lucide-react";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { ListSkeleton, TableSkeleton } from "@/components/Skeleton";
 import { useAuth } from "@/context/AuthContext";
 import {
   deleteAccountInvite,
+  getAppSettings,
   listAccountInvites,
   listAuditLogs,
   listProfiles,
   ownerDeactivateAccount,
+  ownerReactivateAccount,
   ownerSetUserRole,
+  ownerUpdateLateGrace,
   staffCreateAccount,
   staffReviewAccountRequest,
 } from "@/lib/authService";
@@ -24,6 +29,8 @@ export default function AccountsPage() {
   const [profiles, setProfiles] = useState<UserProfile[]>([]);
   const [invites, setInvites] = useState<AccountInvite[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
+  const [lateGraceMins, setLateGraceMins] = useState<number>(15);
+  const [savingGrace, setSavingGrace] = useState(false);
   const [fetching, setFetching] = useState(true);
 
   const [createName, setCreateName] = useState("");
@@ -32,6 +39,13 @@ export default function AccountsPage() {
   const [createRole, setCreateRole] = useState<"admin" | "employee">("employee");
   const [busy, setBusy] = useState(false);
   const [reviewingId, setReviewingId] = useState<string | null>(null);
+  const [deactivateTarget, setDeactivateTarget] = useState<UserProfile | null>(
+    null
+  );
+  const [reactivateTarget, setReactivateTarget] = useState<UserProfile | null>(
+    null
+  );
+  const [dialogBusy, setDialogBusy] = useState(false);
   const [feedback, setFeedback] = useState<{
     type: "ok" | "err";
     text: string;
@@ -42,9 +56,14 @@ export default function AccountsPage() {
   const loadAll = useCallback(async () => {
     setFetching(true);
     try {
-      const [p, i] = await Promise.all([listProfiles(), listAccountInvites()]);
+      const [p, i, settings] = await Promise.all([
+        listProfiles(),
+        listAccountInvites(),
+        getAppSettings(),
+      ]);
       setProfiles(p);
       setInvites(i);
+      setLateGraceMins(settings.late_grace_minutes);
       if (profile?.role === "owner") {
         const a = await listAuditLogs();
         setAuditLogs(a);
@@ -177,27 +196,71 @@ export default function AccountsPage() {
     }
   };
 
-  const handleDeactivate = async (target: UserProfile) => {
-    if (
-      !window.confirm(
-        `Remove ${target.full_name} (${target.email})?\n\nLogin access will be revoked and face vectors wiped, while past attendance logs stay preserved for payroll.`
-      )
-    ) {
-      return;
-    }
+  const handleConfirmDeactivate = async () => {
+    if (!deactivateTarget) return;
+    setDialogBusy(true);
     setFeedback(null);
     try {
-      await ownerDeactivateAccount(target.id);
+      await ownerDeactivateAccount(deactivateTarget.id);
       setFeedback({
         type: "ok",
-        text: `Deactivated ${target.full_name}. Past attendance logs preserved.`,
+        text: `Deactivated ${deactivateTarget.full_name}. Past attendance logs preserved.`,
       });
+      setDeactivateTarget(null);
       await loadAll();
     } catch (err) {
       setFeedback({
         type: "err",
         text: err instanceof Error ? err.message : "Deactivation failed.",
       });
+    } finally {
+      setDialogBusy(false);
+    }
+  };
+
+  const handleConfirmReactivate = async () => {
+    if (!reactivateTarget) return;
+    setDialogBusy(true);
+    setFeedback(null);
+    try {
+      await ownerReactivateAccount(reactivateTarget.id);
+      setFeedback({
+        type: "ok",
+        text: `Reactivated ${reactivateTarget.full_name}. If linked to an employee profile, please re-scan their face under Registration.`,
+      });
+      setReactivateTarget(null);
+      await loadAll();
+    } catch (err) {
+      setFeedback({
+        type: "err",
+        text: err instanceof Error ? err.message : "Reactivation failed.",
+      });
+    } finally {
+      setDialogBusy(false);
+    }
+  };
+
+  const handleUpdateGrace = async (minutes: number) => {
+    setSavingGrace(true);
+    setFeedback(null);
+    try {
+      const updated = await ownerUpdateLateGrace(minutes);
+      setLateGraceMins(updated.late_grace_minutes);
+      setFeedback({
+        type: "ok",
+        text: `Late arrival grace period updated to ${updated.late_grace_minutes} minutes.`,
+      });
+      await loadAll();
+    } catch (err) {
+      setFeedback({
+        type: "err",
+        text:
+          err instanceof Error
+            ? err.message
+            : "Could not update late grace period.",
+      });
+    } finally {
+      setSavingGrace(false);
     }
   };
 
@@ -252,7 +315,7 @@ export default function AccountsPage() {
         </div>
 
         {fetching ? (
-          <p className="text-xs text-gray-400">Loading...</p>
+          <ListSkeleton rows={2} />
         ) : pendingProfiles.length === 0 ? (
           <p className="text-xs text-gray-400">
             No pending account requests right now.
@@ -326,7 +389,42 @@ export default function AccountsPage() {
         )}
       </div>
 
-      {/* 2. Create Account (Owner & Admin) */}
+      {/* 2. Owner-Only Attendance Policy (Late Grace Window) */}
+      {isOwner && (
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-gray-200 pt-5">
+          <div>
+            <h2 className="text-sm font-semibold text-gray-900">
+              Late Arrival Grace Period
+            </h2>
+            <p className="text-xs text-gray-500">
+              Minutes allowed after shift start before a check-in is marked Late.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {[0, 5, 10, 15, 30].map((mins) => {
+              const selected = lateGraceMins === mins;
+              return (
+                <button
+                  key={mins}
+                  type="button"
+                  disabled={savingGrace}
+                  onClick={() => void handleUpdateGrace(mins)}
+                  className={`rounded-lg px-3 py-1.5 text-xs font-medium transition disabled:opacity-50 ${
+                    selected
+                      ? "bg-green-600 text-white"
+                      : "border border-gray-200 text-gray-600 hover:bg-gray-50"
+                  }`}
+                >
+                  {mins === 0 ? "0 min" : `${mins} min`}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* 3. Create Account (Owner & Admin) */}
       <form
         onSubmit={handleCreateAccount}
         className="space-y-3 border-y border-gray-200 py-5"
@@ -408,14 +506,7 @@ export default function AccountsPage() {
             </thead>
             <tbody className="divide-y divide-gray-100">
               {fetching ? (
-                <tr>
-                  <td
-                    colSpan={4}
-                    className="py-6 text-center text-xs text-gray-400"
-                  >
-                    Loading...
-                  </td>
-                </tr>
+                <TableSkeleton cols={4} rows={3} />
               ) : reviewedProfiles.length === 0 ? (
                 <tr>
                   <td
@@ -458,7 +549,17 @@ export default function AccountsPage() {
                           Approve
                         </button>
                       ) : !user.is_active ? (
-                        <span className="text-gray-400">Removed</span>
+                        isOwner ? (
+                          <button
+                            type="button"
+                            onClick={() => setReactivateTarget(user)}
+                            className="font-medium text-green-700 hover:underline"
+                          >
+                            Reactivate
+                          </button>
+                        ) : (
+                          <span className="text-gray-400">Removed</span>
+                        )
                       ) : isOwner ? (
                         <div className="inline-flex items-center gap-3">
                           {user.role === "employee" ? (
@@ -484,7 +585,7 @@ export default function AccountsPage() {
                           )}
                           <button
                             type="button"
-                            onClick={() => void handleDeactivate(user)}
+                            onClick={() => setDeactivateTarget(user)}
                             className="font-medium text-red-600 hover:underline"
                           >
                             Remove
@@ -575,6 +676,36 @@ export default function AccountsPage() {
           )}
         </div>
       )}
+
+      <ConfirmDialog
+        open={Boolean(deactivateTarget)}
+        title="Remove Account?"
+        description={
+          deactivateTarget
+            ? `Remove ${deactivateTarget.full_name} (${deactivateTarget.email})? Login access will be revoked and face vectors wiped, while past attendance logs stay preserved for payroll.`
+            : ""
+        }
+        confirmLabel="Remove Account"
+        variant="danger"
+        busy={dialogBusy}
+        onConfirm={() => void handleConfirmDeactivate()}
+        onCancel={() => setDeactivateTarget(null)}
+      />
+
+      <ConfirmDialog
+        open={Boolean(reactivateTarget)}
+        title="Reactivate Account?"
+        description={
+          reactivateTarget
+            ? `Restore login access for ${reactivateTarget.full_name} (${reactivateTarget.email})? Note: if linked to an employee profile, they will need a fresh face scan on Registration before using the kiosk.`
+            : ""
+        }
+        confirmLabel="Reactivate"
+        variant="primary"
+        busy={dialogBusy}
+        onConfirm={() => void handleConfirmReactivate()}
+        onCancel={() => setReactivateTarget(null)}
+      />
     </div>
   );
 }

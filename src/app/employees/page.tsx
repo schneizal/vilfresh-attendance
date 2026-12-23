@@ -11,9 +11,12 @@ import {
   Loader2,
   Pencil,
   RotateCcw,
+  ScanFace,
   Trash2,
   Video,
 } from "lucide-react";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { ListSkeleton } from "@/components/Skeleton";
 import { useAuth } from "@/context/AuthContext";
 import { SuccessTickOverlay } from "@/components/SuccessTickOverlay";
 import { useCameraDevices } from "@/hooks/useCameraDevices";
@@ -21,7 +24,7 @@ import {
   createEmployee,
   deactivateEmployee,
   listEmployeeLateRecords,
-  updateEmployeeSchedule,
+  updateEmployeeProfile,
 } from "@/lib/attendanceService";
 import { createAccountInvite } from "@/lib/authService";
 import {
@@ -32,6 +35,7 @@ import {
 import {
   ALL_WEEKDAYS,
   DEFAULT_WORKING_DAYS,
+  type Employee,
   type EmployeeLateRecord,
   type Weekday,
 } from "@/types/attendance";
@@ -137,12 +141,26 @@ export default function EmployeesPage() {
     ...DEFAULT_WORKING_DAYS,
   ]);
 
-  // Inline schedule editor for existing employees (Admin / Owner)
+  // Inline full editor for existing employees (Admin / Owner)
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [editName, setEditName] = useState("");
+  const [editPhone, setEditPhone] = useState("");
+  const [editEmail, setEditEmail] = useState("");
+  const [editDept, setEditDept] = useState(DEPARTMENTS[0]);
+  const [editHub, setEditHub] = useState("");
   const [editStart, setEditStart] = useState("06:00");
   const [editEnd, setEditEnd] = useState("14:00");
   const [editDays, setEditDays] = useState<Weekday[]>([...DEFAULT_WORKING_DAYS]);
-  const [savingSchedule, setSavingSchedule] = useState(false);
+  const [savingEdit, setSavingEdit] = useState(false);
+
+  // Face Re-Scan mode for an existing employee
+  const [rescanEmployee, setRescanEmployee] = useState<Employee | null>(null);
+
+  // Confirm deactivation dialog
+  const [deactivateTarget, setDeactivateTarget] = useState<Employee | null>(
+    null
+  );
+  const [deactivating, setDeactivating] = useState(false);
 
   // Guided face scan state
   const [samples, setSamples] = useState<number[][]>([]);
@@ -389,47 +407,115 @@ export default function EmployeesPage() {
     }
   };
 
-  const handleStartEditSchedule = (rec: EmployeeLateRecord) => {
+  const handleSaveRescanFace = async () => {
+    if (!rescanEmployee || !isEnrollmentComplete) return;
+    setSaving(true);
+    setFeedback(null);
+    try {
+      await updateEmployeeProfile(rescanEmployee.id, {
+        face_descriptors: samples,
+      });
+      const targetName = rescanEmployee.full_name;
+      setRescanEmployee(null);
+      setSamples([]);
+      stopCamera();
+      setFeedback({
+        type: "ok",
+        text: `Updated 4-angle face profile for ${targetName}. Past attendance logs are untouched.`,
+      });
+      await refreshEmployees();
+    } catch (err) {
+      setFeedback({
+        type: "err",
+        text:
+          err instanceof Error
+            ? err.message
+            : "Failed to save updated face scan.",
+      });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleStartRescan = (emp: Employee) => {
+    setRescanEmployee(emp);
+    setEditingId(null);
+    setSamples([]);
+    stableHitsRef.current = 0;
+    setPoseMatched(false);
+    setFeedback(null);
+    void startCamera();
+    if (typeof window !== "undefined") {
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+  };
+
+  const handleStartEditEmployee = (rec: EmployeeLateRecord) => {
     setEditingId(rec.employee.id);
+    setEditName(rec.employee.full_name);
+    setEditPhone(rec.employee.phone || "");
+    setEditEmail(rec.employee.email || "");
+    setEditDept(rec.employee.department);
+    setEditHub(rec.employee.hub_location);
     setEditStart(rec.employee.shift_start.slice(0, 5));
     setEditEnd(rec.employee.shift_end.slice(0, 5));
     setEditDays([...rec.employee.working_days]);
     setFeedback(null);
   };
 
-  const handleSaveSchedule = async (employeeId: string) => {
-    setSavingSchedule(true);
+  const handleSaveEditEmployee = async (employeeId: string) => {
+    if (!editName.trim() || !editHub.trim()) {
+      setFeedback({
+        type: "err",
+        text: "Full Name and Hub Location are required.",
+      });
+      return;
+    }
+    setSavingEdit(true);
     setFeedback(null);
     try {
-      await updateEmployeeSchedule(employeeId, {
+      await updateEmployeeProfile(employeeId, {
+        full_name: editName,
+        phone: editPhone || null,
+        email: editEmail || null,
+        department: editDept,
+        hub_location: editHub,
         shift_start: `${editStart}:00`,
         shift_end: `${editEnd}:00`,
         working_days: editDays,
       });
       setEditingId(null);
-      setFeedback({ type: "ok", text: "Employee shift schedule updated." });
+      setFeedback({ type: "ok", text: "Employee profile & schedule updated." });
       await refreshEmployees();
     } catch (err) {
       setFeedback({
         type: "err",
         text:
-          err instanceof Error ? err.message : "Failed to update schedule.",
+          err instanceof Error ? err.message : "Failed to update employee.",
       });
     } finally {
-      setSavingSchedule(false);
+      setSavingEdit(false);
     }
   };
 
-  const handleDeactivate = async (id: string, name: string) => {
-    if (!window.confirm(`Remove ${name} from active employees?`)) return;
+  const handleConfirmDeactivate = async () => {
+    if (!deactivateTarget) return;
+    setDeactivating(true);
     try {
-      await deactivateEmployee(id);
+      await deactivateEmployee(deactivateTarget.id);
+      setDeactivateTarget(null);
+      setFeedback({
+        type: "ok",
+        text: `Removed ${deactivateTarget.full_name} from active employees.`,
+      });
       await refreshEmployees();
     } catch (err) {
       setFeedback({
         type: "err",
         text: err instanceof Error ? err.message : "Failed to remove employee.",
       });
+    } finally {
+      setDeactivating(false);
     }
   };
 
@@ -491,8 +577,35 @@ export default function EmployeesPage() {
       )}
 
       <div className="grid gap-10 lg:grid-cols-2">
-        {/* Left: Registration Form + Schedule + Guided Face Ring */}
+        {/* Left: Registration Form OR Re-Scan Face Mode */}
         <form onSubmit={handleSubmit} className="space-y-5">
+          {rescanEmployee ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-l-2 border-green-600 pl-3 py-1">
+              <div>
+                <p className="text-xs font-semibold uppercase tracking-wide text-green-700">
+                  Re-Scanning Face
+                </p>
+                <p className="text-sm font-medium text-gray-900">
+                  {rescanEmployee.full_name} ({rescanEmployee.employee_code})
+                </p>
+                <p className="text-xs text-gray-500">
+                  Capture 4 angles to replace their stored face vectors. Past
+                  attendance logs stay untouched.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setRescanEmployee(null);
+                  setSamples([]);
+                  stopCamera();
+                }}
+                className="text-xs font-medium text-gray-600 hover:text-gray-900"
+              >
+                Cancel
+              </button>
+            </div>
+          ) : (
           <div className="grid gap-3 sm:grid-cols-2">
             <div>
               <label className="mb-1 block text-xs font-medium text-gray-700">
@@ -634,6 +747,7 @@ export default function EmployeesPage() {
               </div>
             </div>
           </div>
+          )}
 
           {/* Guided Face Scan Area */}
           <div className="space-y-4 border-t border-gray-200 pt-5">
@@ -778,23 +892,34 @@ export default function EmployeesPage() {
             </div>
           </div>
 
-          <button
-            type="submit"
-            disabled={saving || !isEnrollmentComplete}
-            className="w-full rounded-lg bg-green-600 py-2.5 text-sm font-medium text-white hover:bg-green-700 disabled:opacity-50"
-          >
-            {saving ? "Saving..." : "Save Employee & Schedule"}
-          </button>
+          {rescanEmployee ? (
+            <button
+              type="button"
+              disabled={saving || !isEnrollmentComplete}
+              onClick={() => void handleSaveRescanFace()}
+              className="w-full rounded-lg bg-green-600 py-2.5 text-sm font-medium text-white hover:bg-green-700 disabled:opacity-50"
+            >
+              {saving ? "Saving..." : "Save New Face Scan"}
+            </button>
+          ) : (
+            <button
+              type="submit"
+              disabled={saving || !isEnrollmentComplete}
+              className="w-full rounded-lg bg-green-600 py-2.5 text-sm font-medium text-white hover:bg-green-700 disabled:opacity-50"
+            >
+              {saving ? "Saving..." : "Save Employee & Schedule"}
+            </button>
+          )}
         </form>
 
-        {/* Right: Directory with Inline Schedule Editor & Late Count */}
+        {/* Right: Directory with Full Profile/Schedule Editor, Re-Scan & Late Count */}
         <div className="space-y-3 border-t border-gray-200 pt-6 lg:border-l lg:border-t-0 lg:pl-8 lg:pt-0">
           <h2 className="text-sm font-semibold text-gray-900">
             Registered Employees &amp; Schedules ({records.length})
           </h2>
 
           {loadingList ? (
-            <p className="py-6 text-xs text-gray-400">Loading...</p>
+            <ListSkeleton rows={4} />
           ) : records.length === 0 ? (
             <p className="py-6 text-xs text-gray-400">
               No employees registered yet.
@@ -839,27 +964,40 @@ export default function EmployeesPage() {
                             {rec.lateCount === 1 ? "" : "s"}
                           </span>{" "}
                           ({rec.punctualityPct}% on-time)
+                          {(!emp.face_descriptors ||
+                            emp.face_descriptors.length === 0) && (
+                            <span className="ml-2 font-medium text-red-600">
+                              · No face scan
+                            </span>
+                          )}
                         </p>
                       </div>
 
-                      <div className="flex shrink-0 items-center gap-1">
+                      <div className="flex shrink-0 flex-wrap items-center justify-end gap-1">
+                        <button
+                          type="button"
+                          onClick={() => handleStartRescan(emp)}
+                          className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-green-700 hover:bg-green-50"
+                          title="Re-scan face"
+                        >
+                          <ScanFace className="h-3.5 w-3.5" />
+                          Re-Scan
+                        </button>
                         <button
                           type="button"
                           onClick={() =>
                             isEditing
                               ? setEditingId(null)
-                              : handleStartEditSchedule(rec)
+                              : handleStartEditEmployee(rec)
                           }
-                          className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-green-700 hover:bg-green-50"
+                          className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50"
                         >
                           <Pencil className="h-3.5 w-3.5" />
-                          {isEditing ? "Cancel" : "Edit Schedule"}
+                          {isEditing ? "Cancel" : "Edit"}
                         </button>
                         <button
                           type="button"
-                          onClick={() =>
-                            void handleDeactivate(emp.id, emp.full_name)
-                          }
+                          onClick={() => setDeactivateTarget(emp)}
                           className="p-1.5 text-gray-400 hover:text-red-600"
                           title="Remove employee"
                         >
@@ -870,7 +1008,65 @@ export default function EmployeesPage() {
 
                     {isEditing && (
                       <div className="space-y-3 border-l-2 border-green-600 pl-3 pt-1">
-                        <div className="grid grid-cols-2 gap-2">
+                        <div className="grid gap-2 sm:grid-cols-2">
+                          <div>
+                            <label className="mb-1 block text-[11px] font-medium text-gray-600">
+                              Full Name
+                            </label>
+                            <input
+                              value={editName}
+                              onChange={(e) => setEditName(e.target.value)}
+                              className="w-full rounded-lg border border-gray-300 px-2.5 py-1.5 text-xs focus:border-green-600 focus:outline-none"
+                            />
+                          </div>
+                          <div>
+                            <label className="mb-1 block text-[11px] font-medium text-gray-600">
+                              Phone
+                            </label>
+                            <input
+                              type="tel"
+                              value={editPhone}
+                              onChange={(e) => setEditPhone(e.target.value)}
+                              className="w-full rounded-lg border border-gray-300 px-2.5 py-1.5 text-xs focus:border-green-600 focus:outline-none"
+                            />
+                          </div>
+                          <div>
+                            <label className="mb-1 block text-[11px] font-medium text-gray-600">
+                              Email
+                            </label>
+                            <input
+                              type="email"
+                              value={editEmail}
+                              onChange={(e) => setEditEmail(e.target.value)}
+                              className="w-full rounded-lg border border-gray-300 px-2.5 py-1.5 text-xs focus:border-green-600 focus:outline-none"
+                            />
+                          </div>
+                          <div>
+                            <label className="mb-1 block text-[11px] font-medium text-gray-600">
+                              Hub Location
+                            </label>
+                            <input
+                              value={editHub}
+                              onChange={(e) => setEditHub(e.target.value)}
+                              className="w-full rounded-lg border border-gray-300 px-2.5 py-1.5 text-xs focus:border-green-600 focus:outline-none"
+                            />
+                          </div>
+                          <div className="sm:col-span-2">
+                            <label className="mb-1 block text-[11px] font-medium text-gray-600">
+                              Department
+                            </label>
+                            <select
+                              value={editDept}
+                              onChange={(e) => setEditDept(e.target.value)}
+                              className="w-full rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-xs focus:border-green-600 focus:outline-none"
+                            >
+                              {DEPARTMENTS.map((dept) => (
+                                <option key={dept} value={dept}>
+                                  {dept}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
                           <div>
                             <label className="mb-1 block text-[11px] font-medium text-gray-600">
                               Check-In Time
@@ -921,11 +1117,11 @@ export default function EmployeesPage() {
 
                         <button
                           type="button"
-                          disabled={savingSchedule}
-                          onClick={() => void handleSaveSchedule(emp.id)}
+                          disabled={savingEdit}
+                          onClick={() => void handleSaveEditEmployee(emp.id)}
                           className="rounded-lg bg-green-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-green-700 disabled:opacity-50"
                         >
-                          {savingSchedule ? "Saving..." : "Save Schedule"}
+                          {savingEdit ? "Saving..." : "Save Changes"}
                         </button>
                       </div>
                     )}
@@ -936,6 +1132,21 @@ export default function EmployeesPage() {
           )}
         </div>
       </div>
+
+      <ConfirmDialog
+        open={Boolean(deactivateTarget)}
+        title="Remove Employee?"
+        description={
+          deactivateTarget
+            ? `Remove ${deactivateTarget.full_name} (${deactivateTarget.employee_code}) from active employees? Their face scan will be wiped while past attendance logs stay preserved for payroll.`
+            : ""
+        }
+        confirmLabel="Remove Employee"
+        variant="danger"
+        busy={deactivating}
+        onConfirm={() => void handleConfirmDeactivate()}
+        onCancel={() => setDeactivateTarget(null)}
+      />
     </div>
   );
 }
