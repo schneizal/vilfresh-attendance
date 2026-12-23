@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Loader2 } from "lucide-react";
+import { PageLoader } from "@/components/PageLoader";
 import { useAuth } from "@/context/AuthContext";
 import {
   bootstrapOwnerProfile,
@@ -151,15 +151,11 @@ export default function FirstVisitOwnerSetupPage() {
   };
 
   if (loading) {
-    return (
-      <div className="flex min-h-[60vh] items-center justify-center">
-        <Loader2 className="h-5 w-5 animate-spin text-green-600" />
-      </div>
-    );
+    return <PageLoader />;
   }
 
   return (
-    <div className="mx-auto max-w-sm space-y-6 py-10">
+    <div className="animate-vf-in mx-auto max-w-sm space-y-6 py-10">
       <div className="space-y-2">
         <img
           src="/vilfresh-logo.png"
@@ -170,11 +166,10 @@ export default function FirstVisitOwnerSetupPage() {
           First-Time Setup
         </p>
         <h1 className="text-2xl font-bold text-gray-900">
-          Set up Owner Account
+          Owner Setup
         </h1>
         <p className="text-sm text-gray-500">
-          Create the main VilFresh Owner account. This page locks permanently
-          once setup is complete.
+          Create the Owner account. Locks once completed.
         </p>
       </div>
 
@@ -195,7 +190,7 @@ export default function FirstVisitOwnerSetupPage() {
         onClick={() => void handleGoogleOwnerSetup()}
         className="w-full rounded-lg border border-gray-300 bg-white py-2.5 text-sm font-medium text-gray-800 transition hover:bg-gray-50"
       >
-        Continue with Google (Gmail)
+        Continue with Google
       </button>
 
       <div className="flex items-center gap-3 text-xs text-gray-400">
@@ -220,7 +215,7 @@ export default function FirstVisitOwnerSetupPage() {
 
         <div>
           <label className="mb-1 block text-xs font-medium text-gray-700">
-            Gmail Address
+            Email
           </label>
           <input
             type="email"

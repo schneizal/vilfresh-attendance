@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Loader2 } from "lucide-react";
+import { PageLoader } from "@/components/PageLoader";
 import { ListSkeleton } from "@/components/Skeleton";
 import { useAuth } from "@/context/AuthContext";
 import {
@@ -113,18 +113,14 @@ export default function MyAttendancePage() {
   }, [loadPersonalData, loading, profile, router]);
 
   if (loading || !profile) {
-    return (
-      <div className="flex min-h-[50vh] items-center justify-center">
-        <Loader2 className="h-5 w-5 animate-spin text-green-600" />
-      </div>
-    );
+    return <PageLoader />;
   }
 
   return (
-    <div className="mx-auto max-w-2xl space-y-8">
+    <div className="animate-vf-in mx-auto max-w-2xl space-y-8">
       <div>
         <h1 className="text-xl font-bold text-gray-900">
-          My Attendance &amp; Track Record
+          My Attendance
         </h1>
         <p className="text-sm text-gray-500">
           {employee
@@ -145,7 +141,7 @@ export default function MyAttendancePage() {
         <div className="space-y-4 border-y border-gray-200 py-4">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <div>
-              <p className="text-xs text-gray-500">Assigned Shift Schedule</p>
+              <p className="text-xs text-gray-500">Shift</p>
               <p className="text-sm font-semibold text-gray-900">
                 {employee.shift_start.slice(0, 5)} –{" "}
                 {employee.shift_end.slice(0, 5)} ·{" "}
@@ -160,21 +156,21 @@ export default function MyAttendancePage() {
 
           <div className="grid grid-cols-3 gap-6 pt-2">
             <div>
-              <p className="text-xs text-gray-500">Total Check-Ins</p>
-              <p className="mt-0.5 text-2xl font-bold text-gray-900">
+              <p className="text-xs text-gray-500">Check-Ins</p>
+              <p className="mt-0.5 text-2xl font-bold tabular-nums text-gray-900">
                 {lateRecord.totalCheckIns}
               </p>
             </div>
             <div>
               <p className="text-xs text-gray-500">On Time</p>
-              <p className="mt-0.5 text-2xl font-bold text-green-700">
+              <p className="mt-0.5 text-2xl font-bold tabular-nums text-green-700">
                 {lateRecord.onTimeCount}
               </p>
             </div>
             <div>
-              <p className="text-xs text-gray-500">Times Late</p>
+              <p className="text-xs text-gray-500">Late</p>
               <p
-                className={`mt-0.5 text-2xl font-bold ${
+                className={`mt-0.5 text-2xl font-bold tabular-nums ${
                   lateRecord.lateCount > 0 ? "text-red-600" : "text-gray-900"
                 }`}
               >
@@ -189,8 +185,7 @@ export default function MyAttendancePage() {
       <div className="space-y-3">
         <div className="flex items-center justify-between gap-2">
           <h2 className="text-sm font-semibold text-gray-900">
-            My Late Notifications ({notifications.filter((n) => !n.is_read).length}{" "}
-            unread)
+            Late Alerts ({notifications.filter((n) => !n.is_read).length})
           </h2>
           <button
             type="button"
@@ -266,7 +261,7 @@ export default function MyAttendancePage() {
       {/* Hub Attendance History */}
       <div className="space-y-3 border-t border-gray-200 pt-6">
         <h2 className="text-sm font-semibold text-gray-900">
-          Hub Attendance History
+          Hub History
         </h2>
         {fetching ? (
           <ListSkeleton rows={3} />
@@ -312,7 +307,7 @@ export default function MyAttendancePage() {
       {/* Remote Exceptions */}
       <div className="space-y-3 border-t border-gray-200 pt-6">
         <h2 className="text-sm font-semibold text-gray-900">
-          Remote Check-In Exceptions
+          Remote Check-Ins
         </h2>
         {fetching ? (
           <ListSkeleton rows={2} />

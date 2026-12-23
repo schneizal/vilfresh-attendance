@@ -2,8 +2,9 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Check, Loader2, Trash2, X } from "lucide-react";
+import { Check, Trash2, X } from "lucide-react";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { PageLoader } from "@/components/PageLoader";
 import { ListSkeleton, TableSkeleton } from "@/components/Skeleton";
 import { useAuth } from "@/context/AuthContext";
 import {
@@ -272,23 +273,19 @@ export default function AccountsPage() {
     !profile ||
     (profile.role !== "owner" && profile.role !== "admin")
   ) {
-    return (
-      <div className="flex min-h-[50vh] items-center justify-center">
-        <Loader2 className="h-5 w-5 animate-spin text-green-600" />
-      </div>
-    );
+    return <PageLoader />;
   }
 
   return (
-    <div className="space-y-8">
+    <div className="animate-vf-in space-y-8">
       <div>
         <h1 className="text-xl font-bold text-gray-900">
-          Accounts &amp; Approvals
+          Accounts
         </h1>
         <p className="text-sm text-gray-500">
           {isOwner
-            ? "Approve requests in one tap, create accounts, manage roles, and review activity."
-            : "Approve employee account requests in one tap and create new employee accounts."}
+            ? "Approvals, roles, and attendance rules."
+            : "Approve requests and create employee accounts."}
         </p>
       </div>
 
@@ -310,11 +307,6 @@ export default function AccountsPage() {
           <h2 className="text-sm font-semibold text-gray-900">
             Pending Approvals ({pendingProfiles.length})
           </h2>
-          {pendingProfiles.length > 0 && (
-            <span className="text-xs font-medium text-green-700">
-              Tap once to approve
-            </span>
-          )}
         </div>
 
         {fetching ? (
@@ -400,7 +392,7 @@ export default function AccountsPage() {
               Late Arrival Grace Period
             </h2>
             <p className="text-xs text-gray-500">
-              Minutes allowed after shift start before a check-in is marked Late.
+              Grace window after shift start.
             </p>
           </div>
 
@@ -437,8 +429,7 @@ export default function AccountsPage() {
             Create Account
           </h2>
           <p className="text-xs text-gray-500">
-            Leave password blank for Google Gmail sign-in, or enter an initial
-            password to create the login immediately.
+            Leave password blank for Google sign-in.
           </p>
         </div>
 
@@ -610,7 +601,7 @@ export default function AccountsPage() {
       {invites.filter((i) => !i.accepted_at).length > 0 && (
         <div className="space-y-2 border-t border-gray-200 pt-6">
           <h2 className="text-sm font-semibold text-gray-900">
-            Pre-Authorized (Awaiting First Sign-In)
+            Pending Invites
           </h2>
           <ul className="divide-y divide-gray-100 text-sm">
             {invites
@@ -650,7 +641,7 @@ export default function AccountsPage() {
       {isOwner && (
         <div className="space-y-2 border-t border-gray-200 pt-6">
           <h2 className="text-sm font-semibold text-gray-900">
-            Security Activity Log
+            Activity Log
           </h2>
           {auditLogs.length === 0 ? (
             <p className="text-xs text-gray-400">No activity recorded yet.</p>

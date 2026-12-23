@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Camera, ExternalLink, Loader2, MapPin, RefreshCw, ScanFace, Video } from "lucide-react";
+import { Camera, ExternalLink, MapPin, RefreshCw, ScanFace, Video } from "lucide-react";
+import { PageLoader } from "@/components/PageLoader";
 import {
   playSuccessChime,
   SuccessTickOverlay,
@@ -299,20 +300,15 @@ export default function RemoteCheckInPage() {
   };
 
   if (authLoading || !profile) {
-    return (
-      <div className="flex min-h-[50vh] items-center justify-center">
-        <Loader2 className="h-5 w-5 animate-spin text-green-600" />
-      </div>
-    );
+    return <PageLoader />;
   }
 
   return (
-    <div className="mx-auto max-w-xl space-y-6">
+    <div className="animate-vf-in mx-auto max-w-xl space-y-6">
       <div>
         <h1 className="text-xl font-bold text-gray-900">Remote Check-In</h1>
         <p className="text-sm text-gray-500">
-          Signed in as {profile.full_name}. Recorded separately under Remote
-          Exceptions with your GPS location.
+          {profile.full_name} · Live GPS verified.
         </p>
       </div>
 
@@ -378,8 +374,7 @@ export default function RemoteCheckInPage() {
             GPS Location Required
           </p>
           <p className="text-xs text-gray-500">
-            Remote check-in only works using your device&apos;s live GPS. Manual
-            location selection is disabled.
+            Enable device GPS to check in.
           </p>
           <button
             type="button"
@@ -470,9 +465,7 @@ export default function RemoteCheckInPage() {
             className="flex w-full items-center justify-center gap-2 rounded-lg bg-green-600 py-2.5 text-sm font-medium text-white hover:bg-green-700 disabled:opacity-50"
           >
             <ScanFace className="h-4 w-4" />
-            {verifying
-              ? "Verifying Live GPS & Face..."
-              : "Verify Live GPS & Face to Check In"}
+            {verifying ? "Verifying..." : "Verify & Check In"}
           </button>
         </div>
       )}

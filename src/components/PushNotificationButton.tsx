@@ -16,6 +16,7 @@ export function PushNotificationButton() {
   const [supported, setSupported] = useState(false);
   const [enabled, setEnabled] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [errorTitle, setErrorTitle] = useState<string | null>(null);
 
   useEffect(() => {
     if (!isPushSupported()) return;
@@ -28,6 +29,7 @@ export function PushNotificationButton() {
 
   const handleToggle = async () => {
     setBusy(true);
+    setErrorTitle(null);
     try {
       if (enabled) {
         await unsubscribeDeviceFromPush();
@@ -55,7 +57,7 @@ export function PushNotificationButton() {
         setEnabled(true);
       }
     } catch (err) {
-      window.alert(
+      setErrorTitle(
         err instanceof Error
           ? err.message
           : "Could not change notification setting."
@@ -70,15 +72,16 @@ export function PushNotificationButton() {
       type="button"
       disabled={busy}
       onClick={() => void handleToggle()}
-      className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${
-        enabled
+      className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition disabled:opacity-50 ${
+        errorTitle
+          ? "border border-red-200 text-red-600"
+          : enabled
           ? "bg-green-50 text-green-700 hover:bg-green-100"
           : "border border-gray-200 text-gray-600 hover:bg-gray-50 hover:text-gray-900"
       }`}
       title={
-        enabled
-          ? "Push notifications enabled on this device (click to turn off)"
-          : "Enable free push notifications on this device"
+        errorTitle ||
+        (enabled ? "Alerts on (click to turn off)" : "Enable push alerts")
       }
     >
       {enabled ? (
@@ -87,7 +90,7 @@ export function PushNotificationButton() {
         <BellOff className="h-3.5 w-3.5" />
       )}
       <span className="hidden sm:inline">
-        {busy ? "..." : enabled ? "Alerts On" : "Enable Alerts"}
+        {busy ? "..." : enabled ? "Alerts On" : "Alerts"}
       </span>
     </button>
   );

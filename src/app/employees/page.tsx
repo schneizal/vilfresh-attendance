@@ -527,15 +527,14 @@ export default function EmployeesPage() {
     ringCircumference - (progressPct / 100) * ringCircumference;
 
   return (
-    <div className="space-y-6">
+    <div className="animate-vf-in space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-bold text-gray-900">
-            Employee Registration &amp; Schedules
+            Registration
           </h1>
           <p className="text-sm text-gray-500">
-            Set expected check-in/out times, required working days, and capture
-            4 face angles.
+            Enroll staff, shifts, and face profiles.
           </p>
         </div>
 
@@ -589,8 +588,7 @@ export default function EmployeesPage() {
                   {rescanEmployee.full_name} ({rescanEmployee.employee_code})
                 </p>
                 <p className="text-xs text-gray-500">
-                  Capture 4 angles to replace their stored face vectors. Past
-                  attendance logs stay untouched.
+                  Capture 4 angles to update face profile.
                 </p>
               </div>
               <button
@@ -648,7 +646,7 @@ export default function EmployeesPage() {
 
             <div>
               <label className="mb-1 block text-xs font-medium text-gray-700">
-                Email (for mobile login &amp; alerts)
+                Email
               </label>
               <input
                 type="email"
@@ -691,7 +689,7 @@ export default function EmployeesPage() {
 
             <div>
               <label className="mb-1 block text-xs font-medium text-gray-700">
-                Expected Check-In Time
+                Check-In
               </label>
               <input
                 type="time"
@@ -704,7 +702,7 @@ export default function EmployeesPage() {
 
             <div>
               <label className="mb-1 block text-xs font-medium text-gray-700">
-                Expected Check-Out Time
+                Check-Out
               </label>
               <input
                 type="time"
@@ -718,7 +716,7 @@ export default function EmployeesPage() {
             <div className="sm:col-span-2">
               <div className="mb-1.5 flex items-center justify-between">
                 <label className="text-xs font-medium text-gray-700">
-                  Required Working Days
+                  Working Days
                 </label>
                 <span className="text-xs text-green-700">
                   {workingDays.length} days / week
@@ -907,7 +905,7 @@ export default function EmployeesPage() {
               disabled={saving || !isEnrollmentComplete}
               className="w-full rounded-lg bg-green-600 py-2.5 text-sm font-medium text-white hover:bg-green-700 disabled:opacity-50"
             >
-              {saving ? "Saving..." : "Save Employee & Schedule"}
+              {saving ? "Saving..." : "Register Employee"}
             </button>
           )}
         </form>
@@ -915,7 +913,7 @@ export default function EmployeesPage() {
         {/* Right: Directory with Full Profile/Schedule Editor, Re-Scan & Late Count */}
         <div className="space-y-3 border-t border-gray-200 pt-6 lg:border-l lg:border-t-0 lg:pl-8 lg:pt-0">
           <h2 className="text-sm font-semibold text-gray-900">
-            Registered Employees &amp; Schedules ({records.length})
+            Staff Directory ({records.length})
           </h2>
 
           {loadingList ? (

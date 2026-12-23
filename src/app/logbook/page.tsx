@@ -614,12 +614,12 @@ export default function LogbookPage() {
   };
 
   return (
-    <div className="space-y-6">
+    <div className="animate-vf-in space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold text-gray-900">Attendance Logbook</h1>
+          <h1 className="text-xl font-bold text-gray-900">Logbook</h1>
           <p className="text-sm text-gray-500">
-            Daily check-ins, absent staff, remote exceptions, and monthly reports.
+            Daily attendance, exceptions, and reports.
           </p>
         </div>
 
@@ -659,7 +659,7 @@ export default function LogbookPage() {
               className="inline-flex items-center gap-1.5 rounded-lg bg-green-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-green-700"
             >
               <Download className="h-3.5 w-3.5" />
-              Export Tab CSV
+              Export CSV
             </button>
           )}
         </div>
@@ -711,8 +711,7 @@ export default function LogbookPage() {
               : "Detailed Daily CSV"}
           </button>
           <p className="w-full text-[11px] text-gray-500">
-            Includes Hub check-ins, Approved Remote check-ins, Leave/Holidays,
-            Total Hours Worked, and Overtime.
+            Includes hub, approved remote, leaves, hours, and overtime.
           </p>
         </div>
       )}
@@ -720,19 +719,19 @@ export default function LogbookPage() {
       {/* Simple clean stat strip */}
       <div className="grid grid-cols-2 gap-6 border-y border-gray-200 py-4 sm:grid-cols-4">
         <div>
-          <p className="text-xs text-gray-500">Registered Staff</p>
-          <p className="mt-0.5 text-2xl font-bold text-gray-900">{stats.total}</p>
+          <p className="text-xs text-gray-500">Staff</p>
+          <p className="mt-0.5 text-2xl font-bold tabular-nums text-gray-900">{stats.total}</p>
         </div>
         <div>
-          <p className="text-xs text-gray-500">Present ({selectedDate})</p>
-          <p className="mt-0.5 text-2xl font-bold text-green-700">
+          <p className="text-xs text-gray-500">Present</p>
+          <p className="mt-0.5 text-2xl font-bold tabular-nums text-green-700">
             {stats.present}
           </p>
         </div>
         <div>
           <p className="text-xs text-gray-500">Absent ({getWeekdayForIsoDate(selectedDate)})</p>
           <p
-            className={`mt-0.5 text-2xl font-bold ${
+            className={`mt-0.5 text-2xl font-bold tabular-nums ${
               stats.absent > 0 ? "text-red-600" : "text-gray-900"
             }`}
           >
@@ -740,8 +739,8 @@ export default function LogbookPage() {
           </p>
         </div>
         <div>
-          <p className="text-xs text-gray-500">Late Today</p>
-          <p className="mt-0.5 text-2xl font-bold text-gray-900">
+          <p className="text-xs text-gray-500">Late</p>
+          <p className="mt-0.5 text-2xl font-bold tabular-nums text-gray-900">
             {stats.lateToday}
           </p>
         </div>
@@ -1292,8 +1291,7 @@ export default function LogbookPage() {
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-xs text-gray-500">
-                Automatic phone &amp; desktop push notifications sent when an
-                employee checks in late or submits a remote exception.
+                Late arrival and remote check-in alerts.
               </p>
               <div className="flex items-center gap-3">
                 <button
@@ -1395,14 +1393,14 @@ export default function LogbookPage() {
           <form
             onSubmit={handleSaveManualEntry}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm space-y-4 rounded-xl border border-gray-200 bg-white p-5 shadow-lg"
+            className="animate-vf-in w-full max-w-sm space-y-4 rounded-xl border border-gray-200 bg-white p-5 shadow-lg"
           >
             <div>
               <h2 className="text-base font-semibold text-gray-900">
-                {manualLogId ? "Edit Attendance Entry" : "Manual Attendance Entry"}
+                {manualLogId ? "Edit Attendance" : "Manual Entry"}
               </h2>
               <p className="text-xs text-gray-500">
-                Logged under your account in the Owner&apos;s Security Activity Log.
+                Recorded in Activity Log.
               </p>
             </div>
 

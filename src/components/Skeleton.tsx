@@ -8,16 +8,16 @@ export function TableSkeleton({
   return (
     <>
       {Array.from({ length: rows }).map((_, rowIdx) => (
-        <tr key={rowIdx} className="animate-pulse">
+        <tr key={rowIdx}>
           {Array.from({ length: cols }).map((__, colIdx) => (
             <td key={colIdx} className="py-3.5 pr-4">
               <div
-                className={`h-3.5 rounded bg-gray-100 ${
+                className={`vf-shimmer h-3.5 rounded ${
                   colIdx === 0 ? "w-28" : "w-16"
                 }`}
               />
               {colIdx === 0 && (
-                <div className="mt-1.5 h-2.5 w-16 rounded bg-gray-100" />
+                <div className="vf-shimmer mt-1.5 h-2.5 w-16 rounded" />
               )}
             </td>
           ))}
@@ -33,13 +33,13 @@ export function ListSkeleton({ rows = 3 }: { rows?: number }) {
       {Array.from({ length: rows }).map((_, idx) => (
         <div
           key={idx}
-          className="flex animate-pulse items-center justify-between gap-4 py-3.5"
+          className="flex items-center justify-between gap-4 py-3.5"
         >
           <div className="space-y-2">
-            <div className="h-3.5 w-36 rounded bg-gray-100" />
-            <div className="h-2.5 w-48 rounded bg-gray-100" />
+            <div className="vf-shimmer h-3.5 w-36 rounded" />
+            <div className="vf-shimmer h-2.5 w-48 rounded" />
           </div>
-          <div className="h-6 w-16 rounded bg-gray-100" />
+          <div className="vf-shimmer h-6 w-16 rounded" />
         </div>
       ))}
     </div>

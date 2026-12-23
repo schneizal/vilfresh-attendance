@@ -68,12 +68,12 @@ export function InstallAppButton() {
         className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-green-600/30 px-2.5 py-1.5 text-xs font-medium text-green-700 transition hover:bg-green-50"
       >
         <Download className="h-3.5 w-3.5" />
-        <span>Install App</span>
+        <span>Install</span>
       </button>
 
       {showGuide && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-          <div className="w-full max-w-sm space-y-4 rounded-xl bg-white p-5 shadow-lg">
+          <div className="animate-vf-in w-full max-w-sm space-y-4 rounded-xl bg-white p-5 shadow-lg">
             <div className="flex items-center justify-between">
               <h2 className="text-base font-semibold text-gray-900">
                 Install VilFresh App

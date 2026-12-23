@@ -409,14 +409,14 @@ export default function KioskPage() {
   ).length;
 
   return (
-    <div className="mx-auto max-w-2xl space-y-5">
+    <div className="animate-vf-in mx-auto max-w-2xl space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-bold text-gray-900">
-            {kioskSession ? kioskSession.hub_name : "Face Attendance Kiosk"}
+            {kioskSession ? kioskSession.hub_name : "Attendance Kiosk"}
           </h1>
           <p className="text-sm text-gray-500">
-            Look at the camera and blink naturally to check in or check out.
+            Look at the camera to check in or out.
           </p>
         </div>
 
@@ -460,12 +460,8 @@ export default function KioskPage() {
           <span className="inline-flex items-center gap-1.5">
             <WifiOff className="h-3.5 w-3.5 text-green-700" />
             {!isOnline
-              ? `Offline Mode · ${offlineCount} queued check-in${
-                  offlineCount === 1 ? "" : "s"
-                } (will auto-sync when internet returns)`
-              : `${offlineCount} offline check-in${
-                  offlineCount === 1 ? "" : "s"
-                } waiting to sync`}
+              ? `Offline · ${offlineCount} queued (auto-syncs online)`
+              : `${offlineCount} queued to sync`}
           </span>
           {isOnline && kioskSession && offlineCount > 0 && (
             <button

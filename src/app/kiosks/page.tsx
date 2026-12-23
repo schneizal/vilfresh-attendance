@@ -2,8 +2,8 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Loader2 } from "lucide-react";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { PageLoader } from "@/components/PageLoader";
 import { ListSkeleton } from "@/components/Skeleton";
 import { useAuth } from "@/context/AuthContext";
 import {
@@ -98,19 +98,15 @@ export default function KiosksManagementPage() {
     !profile ||
     (profile.role !== "owner" && profile.role !== "admin")
   ) {
-    return (
-      <div className="flex min-h-[50vh] items-center justify-center">
-        <Loader2 className="h-5 w-5 animate-spin text-green-600" />
-      </div>
-    );
+    return <PageLoader />;
   }
 
   return (
-    <div className="space-y-8">
+    <div className="animate-vf-in space-y-8">
       <div>
-        <h1 className="text-xl font-bold text-gray-900">Kiosk Devices</h1>
+        <h1 className="text-xl font-bold text-gray-900">Kiosks</h1>
         <p className="text-sm text-gray-500">
-          Generate a 6-digit PIN to pair a hub device into locked Kiosk Mode.
+          Pair and monitor hub kiosk devices.
         </p>
       </div>
 
@@ -140,7 +136,7 @@ export default function KiosksManagementPage() {
 
           <div>
             <label className="mb-1 block text-xs font-medium text-gray-700">
-              Admin Exit PIN (to unlock Kiosk Mode)
+              Exit PIN
             </label>
             <input
               required
@@ -175,7 +171,7 @@ export default function KiosksManagementPage() {
 
         <div className="space-y-3 border-t border-gray-200 pt-6 lg:border-l lg:border-t-0 lg:pl-8 lg:pt-0">
           <h2 className="text-sm font-semibold text-gray-900">
-            Active Unused PINs ({activeCodes.length})
+            Active PINs ({activeCodes.length})
           </h2>
           {activeCodes.length === 0 ? (
             <p className="py-4 text-xs text-gray-400">No active PINs.</p>
@@ -211,7 +207,7 @@ export default function KiosksManagementPage() {
       {/* Paired Devices */}
       <div className="space-y-3 border-t border-gray-200 pt-6">
         <h2 className="text-sm font-semibold text-gray-900">
-          Paired Kiosk Devices ({devices.length})
+          Paired Devices ({devices.length})
         </h2>
 
         {fetching ? (

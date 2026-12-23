@@ -17,10 +17,10 @@ export function SuccessTickOverlay({
     <div
       role="status"
       aria-live="polite"
-      className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-white/90 px-4 text-center backdrop-blur-[2px] transition-opacity duration-200"
+      className="animate-vf-in absolute inset-0 z-20 flex flex-col items-center justify-center bg-white/90 px-4 text-center backdrop-blur-[2px]"
     >
       <div
-        className={`flex items-center justify-center rounded-full bg-green-600 text-white shadow-sm ${
+        className={`animate-vf-pop flex items-center justify-center rounded-full bg-green-600 text-white shadow-sm ${
           compact ? "h-14 w-14" : "h-20 w-20"
         }`}
       >

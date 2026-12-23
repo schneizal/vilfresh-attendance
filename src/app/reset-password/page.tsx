@@ -43,7 +43,7 @@ export default function ResetPasswordPage() {
   };
 
   return (
-    <div className="mx-auto max-w-sm space-y-6 py-10">
+    <div className="animate-vf-in mx-auto max-w-sm space-y-6 py-10">
       <div className="space-y-2">
         <img
           src="/vilfresh-logo.png"
@@ -52,7 +52,7 @@ export default function ResetPasswordPage() {
         />
         <h1 className="text-2xl font-bold text-gray-900">Set New Password</h1>
         <p className="text-sm text-gray-500">
-          Choose a new password for your VilFresh Attendance account.
+          Enter a new password for your account.
         </p>
       </div>
 

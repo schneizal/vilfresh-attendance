@@ -49,7 +49,7 @@ export function ConfirmDialog({
       aria-labelledby="confirm-dialog-title"
     >
       <div
-        className="w-full max-w-sm space-y-4 rounded-xl border border-gray-200 bg-white p-5 shadow-lg"
+        className="animate-vf-in w-full max-w-sm space-y-4 rounded-xl border border-gray-200 bg-white p-5 shadow-lg"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="space-y-1.5">
