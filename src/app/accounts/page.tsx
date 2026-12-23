@@ -248,7 +248,10 @@ export default function AccountsPage() {
       setLateGraceMins(updated.late_grace_minutes);
       setFeedback({
         type: "ok",
-        text: `Late arrival grace period updated to ${updated.late_grace_minutes} minutes.`,
+        text:
+          updated.late_grace_minutes === 0
+            ? "Late arrival grace period set to None (strict shift start)."
+            : `Late arrival grace period updated to ${updated.late_grace_minutes} minutes.`,
       });
       await loadAll();
     } catch (err) {
@@ -416,7 +419,7 @@ export default function AccountsPage() {
                       : "border border-gray-200 text-gray-600 hover:bg-gray-50"
                   }`}
                 >
-                  {mins === 0 ? "0 min" : `${mins} min`}
+                  {mins === 0 ? "None" : `${mins} min`}
                 </button>
               );
             })}

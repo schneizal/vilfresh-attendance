@@ -474,7 +474,7 @@ export default function LogbookPage() {
         downloadCsv(
           headers,
           rows,
-          `vilfresh-payroll-summary-${payrollFrom}-to-${payrollTo}.csv`
+          `vilfresh-monthly-summary-${payrollFrom}-to-${payrollTo}.csv`
         );
       } else {
         const headers = [
@@ -512,12 +512,14 @@ export default function LogbookPage() {
         downloadCsv(
           headers,
           rows,
-          `vilfresh-payroll-detailed-${payrollFrom}-to-${payrollTo}.csv`
+          `vilfresh-monthly-detailed-${payrollFrom}-to-${payrollTo}.csv`
         );
       }
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : "Failed to export payroll CSV."
+        err instanceof Error
+          ? err.message
+          : "Failed to export monthly report CSV."
       );
     } finally {
       setExportingPayroll(null);
@@ -617,7 +619,7 @@ export default function LogbookPage() {
         <div>
           <h1 className="text-xl font-bold text-gray-900">Attendance Logbook</h1>
           <p className="text-sm text-gray-500">
-            Daily check-ins, absent staff, remote exceptions, and payroll export.
+            Daily check-ins, absent staff, remote exceptions, and monthly reports.
           </p>
         </div>
 
@@ -647,7 +649,7 @@ export default function LogbookPage() {
             className="inline-flex items-center gap-1.5 rounded-lg border border-green-600/30 px-3 py-1.5 text-xs font-medium text-green-700 hover:bg-green-50"
           >
             <Download className="h-3.5 w-3.5" />
-            Payroll Export
+            Monthly Report
           </button>
 
           {activeTab !== "alerts" && (
