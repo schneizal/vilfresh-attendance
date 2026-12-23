@@ -150,7 +150,9 @@ export default function MyAttendancePage() {
               </p>
             </div>
             <span className="text-xs font-medium text-green-700">
-              {lateRecord.punctualityPct}% On-Time
+              {employee.late_alert_exempt
+                ? "Flexible timing"
+                : `${lateRecord.punctualityPct}% On-Time`}
             </span>
           </div>
 
@@ -215,7 +217,9 @@ export default function MyAttendancePage() {
           <ListSkeleton rows={2} />
         ) : notifications.length === 0 ? (
           <p className="text-xs text-gray-400">
-            No late arrival notices — great punctuality!
+            {employee?.late_alert_exempt
+              ? "No late alerts — flexible timing enabled."
+              : "No late arrival notices — great punctuality!"}
           </p>
         ) : (
           <ul className="divide-y divide-gray-100">

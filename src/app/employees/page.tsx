@@ -140,6 +140,7 @@ export default function EmployeesPage() {
   const [workingDays, setWorkingDays] = useState<Weekday[]>([
     ...DEFAULT_WORKING_DAYS,
   ]);
+  const [lateAlertExempt, setLateAlertExempt] = useState(false);
 
   // Inline full editor for existing employees (Admin / Owner)
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -151,6 +152,7 @@ export default function EmployeesPage() {
   const [editStart, setEditStart] = useState("06:00");
   const [editEnd, setEditEnd] = useState("14:00");
   const [editDays, setEditDays] = useState<Weekday[]>([...DEFAULT_WORKING_DAYS]);
+  const [editLateExempt, setEditLateExempt] = useState(false);
   const [savingEdit, setSavingEdit] = useState(false);
 
   // Face Re-Scan mode for an existing employee
@@ -368,6 +370,7 @@ export default function EmployeesPage() {
         shift_start: `${shiftStart}:00`,
         shift_end: `${shiftEnd}:00`,
         working_days: workingDays,
+        late_alert_exempt: lateAlertExempt,
         face_descriptors: samples,
       });
 
@@ -388,6 +391,7 @@ export default function EmployeesPage() {
       setFullName("");
       setPhone("");
       setEmail("");
+      setLateAlertExempt(false);
       setSamples([]);
       stopCamera();
       setFeedback({
@@ -460,6 +464,7 @@ export default function EmployeesPage() {
     setEditStart(rec.employee.shift_start.slice(0, 5));
     setEditEnd(rec.employee.shift_end.slice(0, 5));
     setEditDays([...rec.employee.working_days]);
+    setEditLateExempt(Boolean(rec.employee.late_alert_exempt));
     setFeedback(null);
   };
 
@@ -483,6 +488,7 @@ export default function EmployeesPage() {
         shift_start: `${editStart}:00`,
         shift_end: `${editEnd}:00`,
         working_days: editDays,
+        late_alert_exempt: editLateExempt,
       });
       setEditingId(null);
       setFeedback({ type: "ok", text: "Employee profile & schedule updated." });
@@ -743,6 +749,15 @@ export default function EmployeesPage() {
                   );
                 })}
               </div>
+              <label className="mt-3 flex cursor-pointer items-center gap-2 text-xs text-gray-700">
+                <input
+                  type="checkbox"
+                  checked={lateAlertExempt}
+                  onChange={(e) => setLateAlertExempt(e.target.checked)}
+                  className="h-3.5 w-3.5 rounded border-gray-300 text-green-600 accent-green-600"
+                />
+                <span>Flexible timing (exempt from late alerts)</span>
+              </label>
             </div>
           </div>
           )}
@@ -950,18 +965,26 @@ export default function EmployeesPage() {
                           {emp.working_days.length}d/wk)
                         </p>
                         <p className="mt-0.5 text-xs text-gray-500">
-                          Late count:{" "}
-                          <span
-                            className={
-                              rec.lateCount > 0
-                                ? "font-semibold text-red-600"
-                                : "font-medium text-green-700"
-                            }
-                          >
-                            {rec.lateCount} time
-                            {rec.lateCount === 1 ? "" : "s"}
-                          </span>{" "}
-                          ({rec.punctualityPct}% on-time)
+                          {emp.late_alert_exempt ? (
+                            <span className="font-medium text-green-700">
+                              Flexible timing · No late alerts
+                            </span>
+                          ) : (
+                            <>
+                              Late count:{" "}
+                              <span
+                                className={
+                                  rec.lateCount > 0
+                                    ? "font-semibold text-red-600"
+                                    : "font-medium text-green-700"
+                                }
+                              >
+                                {rec.lateCount} time
+                                {rec.lateCount === 1 ? "" : "s"}
+                              </span>{" "}
+                              ({rec.punctualityPct}% on-time)
+                            </>
+                          )}
                           {(!emp.face_descriptors ||
                             emp.face_descriptors.length === 0) && (
                             <span className="ml-2 font-medium text-red-600">
@@ -1112,6 +1135,16 @@ export default function EmployeesPage() {
                             );
                           })}
                         </div>
+
+                        <label className="flex cursor-pointer items-center gap-2 text-xs text-gray-700">
+                          <input
+                            type="checkbox"
+                            checked={editLateExempt}
+                            onChange={(e) => setEditLateExempt(e.target.checked)}
+                            className="h-3.5 w-3.5 rounded border-gray-300 text-green-600 accent-green-600"
+                          />
+                          <span>Flexible timing (exempt from late alerts)</span>
+                        </label>
 
                         <button
                           type="button"

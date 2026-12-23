@@ -238,11 +238,15 @@ function formatClock(timeStr: string): string {
 export function computeLateness(
   shiftStart: string,
   graceMinutes = DEFAULT_LATE_GRACE_MINUTES,
-  referenceDate?: Date
+  referenceDate?: Date,
+  exempt = false
 ): {
   status: AttendanceStatus;
   lateMinutes: number;
 } {
+  if (exempt || graceMinutes < 0) {
+    return { status: "present", lateMinutes: 0 };
+  }
   const ref = referenceDate ?? new Date();
   const [hours = 6, minutes = 0] = shiftStart.split(":").map(Number);
   const scheduled = new Date(ref);
@@ -347,6 +351,7 @@ function normalizeEmployee(raw: Employee): Employee {
       Array.isArray(raw.working_days) && raw.working_days.length > 0
         ? raw.working_days
         : [...DEFAULT_WORKING_DAYS],
+    late_alert_exempt: Boolean(raw.late_alert_exempt),
   };
 }
 
@@ -432,10 +437,12 @@ export async function createEmployee(input: {
   shift_start: string;
   shift_end: string;
   working_days: Weekday[];
+  late_alert_exempt?: boolean;
   face_descriptors: number[][];
 }): Promise<Employee> {
   const workingDays =
     input.working_days.length > 0 ? input.working_days : [...DEFAULT_WORKING_DAYS];
+  const lateAlertExempt = Boolean(input.late_alert_exempt);
   const supabase = getSupabaseClient();
   if (supabase) {
     const { data, error } = await supabase
@@ -450,6 +457,7 @@ export async function createEmployee(input: {
         shift_start: input.shift_start,
         shift_end: input.shift_end,
         working_days: workingDays,
+        late_alert_exempt: lateAlertExempt,
         face_descriptors: input.face_descriptors,
         is_active: true,
       })
@@ -476,6 +484,7 @@ export async function createEmployee(input: {
     shift_start: input.shift_start,
     shift_end: input.shift_end,
     working_days: workingDays,
+    late_alert_exempt: lateAlertExempt,
     face_descriptors: input.face_descriptors,
     is_active: true,
     created_at: new Date().toISOString(),
@@ -540,6 +549,7 @@ export async function updateEmployeeProfile(
     shift_start?: string;
     shift_end?: string;
     working_days?: Weekday[];
+    late_alert_exempt?: boolean;
     face_descriptors?: number[][];
   }
 ): Promise<Employee> {
@@ -562,6 +572,9 @@ export async function updateEmployeeProfile(
       input.working_days.length > 0
         ? input.working_days
         : [...DEFAULT_WORKING_DAYS];
+  }
+  if (input.late_alert_exempt !== undefined) {
+    payload.late_alert_exempt = Boolean(input.late_alert_exempt);
   }
   if (input.face_descriptors !== undefined) {
     payload.face_descriptors = input.face_descriptors;
@@ -896,9 +909,12 @@ export async function recordFaceAttendance(
 
     if (!existing) {
       const graceMins = await fetchLateGraceMinutes();
+      const isExempt = Boolean(employee.late_alert_exempt);
       const { status, lateMinutes } = computeLateness(
         employee.shift_start,
-        graceMins
+        graceMins,
+        undefined,
+        isExempt
       );
       const { data: inserted, error: insertError } = await supabase
         .from("attendance_logs")
@@ -930,6 +946,8 @@ export async function recordFaceAttendance(
         message:
           status === "late"
             ? `Checked in ${employee.full_name} (${lateMinutes} min late — alert sent)`
+            : isExempt || graceMins < 0
+            ? `Checked in ${employee.full_name}`
             : `Checked in ${employee.full_name} (On Time)`,
       };
     }
@@ -975,9 +993,12 @@ export async function recordFaceAttendance(
 
   if (existingIndex === -1) {
     const graceMins = await fetchLateGraceMinutes();
+    const isExempt = Boolean(employee.late_alert_exempt);
     const { status, lateMinutes } = computeLateness(
       employee.shift_start,
-      graceMins
+      graceMins,
+      undefined,
+      isExempt
     );
     const created: AttendanceLog = {
       id: crypto.randomUUID(),
@@ -1006,6 +1027,8 @@ export async function recordFaceAttendance(
       message:
         status === "late"
           ? `Checked in ${employee.full_name} (${lateMinutes} min late — alert sent)`
+          : isExempt || graceMins < 0
+          ? `Checked in ${employee.full_name}`
           : `Checked in ${employee.full_name} (On Time)`,
     };
   }
@@ -1106,7 +1129,9 @@ export async function recordRemoteExceptionAttendance(
       const graceMins = await fetchLateGraceMinutes();
       const { status, lateMinutes } = computeLateness(
         employee.shift_start,
-        graceMins
+        graceMins,
+        undefined,
+        Boolean(employee.late_alert_exempt)
       );
       const { data: inserted, error: insertError } = await supabase
         .from("exception_attendance_logs")
@@ -1193,7 +1218,13 @@ export async function recordRemoteExceptionAttendance(
   );
 
   if (existingIndex === -1) {
-    const { status, lateMinutes } = computeLateness(employee.shift_start);
+    const graceMins = await fetchLateGraceMinutes();
+    const { status, lateMinutes } = computeLateness(
+      employee.shift_start,
+      graceMins,
+      undefined,
+      Boolean(employee.late_alert_exempt)
+    );
     const created: ExceptionAttendanceLog = {
       id: crypto.randomUUID(),
       employee_id: employee.id,
@@ -1295,7 +1326,8 @@ export async function manualUpsertAttendanceLog(input: {
   const { status, lateMinutes } = computeLateness(
     input.employee.shift_start,
     graceMins,
-    new Date(checkInIso)
+    new Date(checkInIso),
+    Boolean(input.employee.late_alert_exempt)
   );
   const cleanNotes = input.notes?.trim() || null;
 
@@ -1637,7 +1669,9 @@ export async function buildPayrollExportData(
       fullName: emp.full_name,
       department: emp.department,
       hubLocation: emp.hub_location,
-      shift: `${emp.shift_start.slice(0, 5)}-${emp.shift_end.slice(0, 5)}`,
+      shift: emp.late_alert_exempt
+        ? "Flexible"
+        : `${emp.shift_start.slice(0, 5)}-${emp.shift_end.slice(0, 5)}`,
       scheduledDays,
       hubPresentDays,
       approvedRemoteDays,

@@ -21,6 +21,7 @@ create table if not exists public.employees (
   shift_start time not null default '06:00:00',
   shift_end time not null default '14:00:00',
   working_days text[] not null default array['Mon','Tue','Wed','Thu','Fri','Sat'],
+  late_alert_exempt boolean not null default false,
   photo_url text,
   face_descriptors jsonb not null default '[]'::jsonb,
   auth_user_id uuid references auth.users(id),
@@ -113,7 +114,7 @@ create table if not exists public.attendance_leaves (
 
 create table if not exists public.app_settings (
   id smallint primary key default 1 check (id = 1),
-  late_grace_minutes integer not null default 15 check (late_grace_minutes in (0, 5, 10, 15, 30)),
+  late_grace_minutes integer not null default 15 check (late_grace_minutes in (-1, 0, 5, 10, 15, 30)),
   updated_at timestamptz not null default now(),
   updated_by uuid references auth.users(id)
 );
@@ -685,8 +686,8 @@ begin
     raise exception 'Only the Owner can change the late grace period.';
   end if;
 
-  if p_minutes not in (0, 5, 10, 15, 30) then
-    raise exception 'Grace period must be 0, 5, 10, 15, or 30 minutes.';
+  if p_minutes not in (-1, 0, 5, 10, 15, 30) then
+    raise exception 'Grace period must be Off (-1), 0, 5, 10, 15, or 30 minutes.';
   end if;
 
   update public.app_settings
@@ -700,7 +701,8 @@ begin
 
   insert into public.audit_logs (actor_id, actor_email, action, target_label, details)
   values (
-    v_actor, v_actor_email, 'update_late_grace', p_minutes || ' min',
+    v_actor, v_actor_email, 'update_late_grace',
+    case when p_minutes < 0 then 'Off' else p_minutes || ' min' end,
     jsonb_build_object('late_grace_minutes', p_minutes)
   );
 
@@ -823,6 +825,7 @@ returns table (
   shift_start time,
   shift_end time,
   working_days text[],
+  late_alert_exempt boolean,
   face_descriptors jsonb,
   is_active boolean,
   created_at timestamptz
@@ -848,7 +851,8 @@ begin
   return query
   select
     e.id, e.employee_code, e.full_name, e.department, e.hub_location,
-    e.shift_start, e.shift_end, e.working_days, e.face_descriptors, e.is_active, e.created_at
+    e.shift_start, e.shift_end, e.working_days, e.late_alert_exempt,
+    e.face_descriptors, e.is_active, e.created_at
   from public.employees e
   where e.is_active = true
   order by e.created_at desc;
@@ -914,14 +918,19 @@ begin
   limit 1;
 
   if not found then
-    v_scheduled := ((v_date::text || ' ' || v_emp.shift_start::text)::timestamp at time zone 'Asia/Kolkata');
-    v_diff_mins := floor(extract(epoch from (v_ts - v_scheduled)) / 60);
-    if v_diff_mins > v_grace_mins then
-      v_status := 'late';
-      v_late_mins := v_diff_mins;
-    else
+    if coalesce(v_emp.late_alert_exempt, false) or v_grace_mins < 0 then
       v_status := 'present';
       v_late_mins := 0;
+    else
+      v_scheduled := ((v_date::text || ' ' || v_emp.shift_start::text)::timestamp at time zone 'Asia/Kolkata');
+      v_diff_mins := floor(extract(epoch from (v_ts - v_scheduled)) / 60);
+      if v_diff_mins > v_grace_mins then
+        v_status := 'late';
+        v_late_mins := v_diff_mins;
+      else
+        v_status := 'present';
+        v_late_mins := 0;
+      end if;
     end if;
 
     insert into public.attendance_logs (
@@ -949,8 +958,9 @@ begin
       'action', 'check_in',
       'status', v_status,
       'late_minutes', v_late_mins,
-      'message', case when v_status = 'late'
-        then 'Checked in ' || v_emp.full_name || ' (' || v_late_mins || ' min late — alert sent)'
+      'message', case
+        when v_status = 'late' then 'Checked in ' || v_emp.full_name || ' (' || v_late_mins || ' min late — alert sent)'
+        when coalesce(v_emp.late_alert_exempt, false) or v_grace_mins < 0 then 'Checked in ' || v_emp.full_name
         else 'Checked in ' || v_emp.full_name || ' (On Time)' end,
       'log_id', v_row.id
     );
@@ -1097,6 +1107,9 @@ grant execute on function public.owner_update_late_grace(integer) to authenticat
 
 revoke all on function public.kiosk_heartbeat(text) from public;
 grant execute on function public.kiosk_heartbeat(text) to anon, authenticated;
+
+revoke all on function public.kiosk_get_active_employees(text) from public;
+grant execute on function public.kiosk_get_active_employees(text) to anon, authenticated;
 
 revoke all on function public.kiosk_record_attendance(text, uuid, real, double precision, double precision, real, text, timestamptz) from public;
 grant execute on function public.kiosk_record_attendance(text, uuid, real, double precision, double precision, real, text, timestamptz) to anon, authenticated;

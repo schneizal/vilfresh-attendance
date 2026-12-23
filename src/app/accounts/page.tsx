@@ -250,9 +250,11 @@ export default function AccountsPage() {
       setFeedback({
         type: "ok",
         text:
-          updated.late_grace_minutes === 0
-            ? "Late arrival grace period set to None (strict shift start)."
-            : `Late arrival grace period updated to ${updated.late_grace_minutes} minutes.`,
+          updated.late_grace_minutes < 0
+            ? "Late alerts turned off globally."
+            : updated.late_grace_minutes === 0
+            ? "Late grace period set to 0 min (strict shift start)."
+            : `Late grace period set to ${updated.late_grace_minutes} min.`,
       });
       await loadAll();
     } catch (err) {
@@ -392,12 +394,12 @@ export default function AccountsPage() {
               Late Arrival Grace Period
             </h2>
             <p className="text-xs text-gray-500">
-              Grace window after shift start.
+              Grace window after shift start, or Off to disable late alerts.
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
-            {[0, 5, 10, 15, 30].map((mins) => {
+            {[-1, 0, 5, 10, 15, 30].map((mins) => {
               const selected = lateGraceMins === mins;
               return (
                 <button
@@ -411,7 +413,7 @@ export default function AccountsPage() {
                       : "border border-gray-200 text-gray-600 hover:bg-gray-50"
                   }`}
                 >
-                  {mins === 0 ? "None" : `${mins} min`}
+                  {mins === -1 ? "Off" : `${mins} min`}
                 </button>
               );
             })}

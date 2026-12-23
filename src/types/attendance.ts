@@ -30,6 +30,7 @@ export interface Employee {
   shift_start: string; // HH:MM:SS
   shift_end: string; // HH:MM:SS
   working_days: Weekday[];
+  late_alert_exempt?: boolean;
   photo_url?: string | null;
   face_descriptors: number[][]; // Array of 128-d face vectors
   is_active: boolean;
