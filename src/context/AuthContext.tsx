@@ -5,8 +5,10 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useRef,
   useState,
 } from "react";
+import type { Session } from "@supabase/supabase-js";
 import {
   checkHasOwnerAccount,
   claimInvitedProfile,
@@ -32,7 +34,7 @@ interface AuthContextValue {
   pendingProfile: UserProfile | null;
   kioskSession: KioskSession | null;
   authError: string | null;
-  refreshAuth: () => Promise<void>;
+  refreshAuth: (incomingSession?: Session | null) => Promise<void>;
   setKioskSession: (session: KioskSession | null) => void;
   signOut: () => Promise<void>;
 }
@@ -49,6 +51,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     null
   );
   const [authError, setAuthError] = useState<string | null>(null);
+  const reqIdRef = useRef(0);
 
   const setKioskSession = useCallback((session: KioskSession | null) => {
     setKioskSessionState(session);
@@ -64,11 +67,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  const refreshAuth = useCallback(async () => {
+  const refreshAuth = useCallback(async (incomingSession?: Session | null) => {
+    const reqId = ++reqIdRef.current;
     setLoading(true);
     setAuthError(null);
+
     try {
       if (!isSupabaseConfigured) {
+        if (reqId !== reqIdRef.current) return;
         setHasOwner(true);
         setAuthUser(null);
         setProfile(null);
@@ -77,18 +83,35 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
-      const [ownerExists, verifiedKiosk] = await Promise.all([
+      const supabase = getSupabaseClient();
+      const [ownerExists, verifiedKiosk, sessionResult] = await Promise.all([
         checkHasOwnerAccount(),
         verifyStoredKioskSession(),
+        incomingSession !== undefined
+          ? Promise.resolve({ data: { session: incomingSession } })
+          : supabase
+          ? supabase.auth.getSession()
+          : Promise.resolve({ data: { session: null } }),
       ]);
+
+      if (reqId !== reqIdRef.current) return;
 
       setHasOwner(ownerExists);
       setKioskSessionState(verifiedKiosk);
 
-      const supabase = getSupabaseClient();
-      const {
-        data: { user },
-      } = (await supabase?.auth.getUser()) ?? { data: { user: null } };
+      const user = sessionResult.data.session?.user ?? null;
+
+      if (
+        typeof window !== "undefined" &&
+        user &&
+        window.location.hash.includes("access_token=")
+      ) {
+        window.history.replaceState(
+          null,
+          "",
+          window.location.pathname + window.location.search
+        );
+      }
 
       setAuthUser(
         user
@@ -108,11 +131,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
-      let currentProfile = await fetchCurrentProfile();
+      let currentProfile = await fetchCurrentProfile(user.id);
+      if (reqId !== reqIdRef.current) return;
+
       if (!currentProfile && ownerExists) {
         try {
           currentProfile = await claimInvitedProfile();
         } catch (err) {
+          if (reqId !== reqIdRef.current) return;
           setAuthError(
             err instanceof Error
               ? err.message
@@ -125,9 +151,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
       }
 
+      if (reqId !== reqIdRef.current) return;
+
       if (currentProfile && currentProfile.approval_status === "pending") {
-        // Keep session alive so the applicant can tap "Check Approval Status",
-        // while keeping profile = null so all protected pages remain locked.
         setProfile(null);
         setPendingProfile(currentProfile);
         return;
@@ -154,24 +180,36 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setPendingProfile(null);
       setProfile(currentProfile);
     } catch (err) {
+      if (reqId !== reqIdRef.current) return;
       setAuthError(
         err instanceof Error ? err.message : "Failed to check authentication."
       );
     } finally {
-      setLoading(false);
+      if (reqId === reqIdRef.current) {
+        setLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
-    void refreshAuth();
     const supabase = getSupabaseClient();
-    if (!supabase) return;
+    if (!supabase) {
+      void refreshAuth(null);
+      return;
+    }
+
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event) => {
-      void refreshAuth();
+    } = supabase.auth.onAuthStateChange((_event, session) => {
+      // Defer out of Supabase's internal auth lock callback to prevent deadlocks
+      window.setTimeout(() => {
+        void refreshAuth(session);
+      }, 0);
     });
-    return () => subscription.unsubscribe();
+
+    return () => {
+      subscription.unsubscribe();
+    };
   }, [refreshAuth]);
 
   const signOut = useCallback(async () => {

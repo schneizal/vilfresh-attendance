@@ -208,17 +208,23 @@ export async function staffCreateAccount(input: {
   return data;
 }
 
-export async function fetchCurrentProfile(): Promise<UserProfile | null> {
+export async function fetchCurrentProfile(
+  userId?: string
+): Promise<UserProfile | null> {
   const supabase = requireSupabase();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) return null;
+  let uid = userId;
+  if (!uid) {
+    const {
+      data: { session },
+    } = await supabase.auth.getSession();
+    uid = session?.user?.id;
+  }
+  if (!uid) return null;
 
   const { data, error } = await supabase
     .from("profiles")
     .select("*")
-    .eq("id", user.id)
+    .eq("id", uid)
     .maybeSingle();
 
   if (error) throw new Error(error.message);
