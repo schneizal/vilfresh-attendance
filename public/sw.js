@@ -1,5 +1,5 @@
-// VilFresh PWA Service Worker — Offline Shell + Free Lock-Screen Push Notifications
-const CACHE_NAME = "vilfresh-app-shell-v4";
+// VilFresh PWA Service Worker — Offline Static Assets + Free Lock-Screen Push Notifications
+const CACHE_NAME = "vilfresh-app-shell-v5";
 
 self.addEventListener("install", (event) => {
   self.skipWaiting();
@@ -8,7 +8,6 @@ self.addEventListener("install", (event) => {
       .open(CACHE_NAME)
       .then((cache) =>
         cache.addAll([
-          "/",
           "/manifest.webmanifest",
           "/vilfresh-logo.png",
           "/icon-192.png",
@@ -34,6 +33,20 @@ self.addEventListener("activate", (event) => {
 
 self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET") return;
+  if (event.request.mode === "navigate") return;
+
+  let url;
+  try {
+    url = new URL(event.request.url);
+  } catch {
+    return;
+  }
+
+  if (url.origin !== self.location.origin) return;
+  if (url.pathname.startsWith("/_next/") || url.pathname.startsWith("/api/")) {
+    return;
+  }
+
   event.respondWith(
     fetch(event.request).catch(() => caches.match(event.request))
   );
