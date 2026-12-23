@@ -1,0 +1,448 @@
+import { getSupabaseClient } from "@/lib/supabase";
+import type {
+  AccountInvite,
+  AuditLog,
+  KioskDevice,
+  KioskPairingCode,
+  KioskSession,
+  UserProfile,
+} from "@/types/auth";
+
+export const KIOSK_SESSION_STORAGE_KEY = "vilfresh_paired_kiosk_session_v1";
+
+function requireSupabase() {
+  const client = getSupabaseClient();
+  if (!client) {
+    throw new Error("Supabase is not configured in .env.local.");
+  }
+  return client;
+}
+
+export async function checkHasOwnerAccount(): Promise<boolean> {
+  const supabase = requireSupabase();
+  const { data, error } = await supabase.rpc("has_owner_account");
+  if (error) throw new Error(error.message);
+  return Boolean(data);
+}
+
+export async function signUpWithEmailPassword(
+  email: string,
+  password: string,
+  fullName: string,
+  metadata?: { phone?: string; department?: string; hub?: string }
+) {
+  const supabase = requireSupabase();
+  const { data, error } = await supabase.auth.signUp({
+    email: email.trim().toLowerCase(),
+    password,
+    options: {
+      data: {
+        full_name: fullName.trim(),
+        phone: metadata?.phone?.trim() || undefined,
+        department: metadata?.department?.trim() || undefined,
+        hub: metadata?.hub?.trim() || undefined,
+      },
+    },
+  });
+  if (error) throw new Error(error.message);
+  return data;
+}
+
+export async function signInWithEmailPassword(email: string, password: string) {
+  const supabase = requireSupabase();
+  const { data, error } = await supabase.auth.signInWithPassword({
+    email: email.trim().toLowerCase(),
+    password,
+  });
+  if (error) throw new Error(error.message);
+  return data;
+}
+
+export async function isGoogleProviderEnabled(): Promise<boolean> {
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  if (!url || !key) return false;
+  try {
+    const res = await fetch(`${url}/auth/v1/settings`, {
+      headers: { apikey: key },
+    });
+    if (!res.ok) return false;
+    const data = (await res.json()) as { external?: { google?: boolean } };
+    return Boolean(data.external?.google);
+  } catch {
+    return false;
+  }
+}
+
+export async function signInWithGoogleOAuth(redirectPath = "/login") {
+  const supabase = requireSupabase();
+  const enabled = await isGoogleProviderEnabled();
+  if (!enabled) {
+    throw new Error(
+      "Google Sign-In is not enabled in your Supabase project yet. Use the Gmail + Password form below right now, or enable Google under Supabase Dashboard → Authentication → Providers → Google."
+    );
+  }
+
+  const origin =
+    typeof window !== "undefined" ? window.location.origin : "http://localhost:3000";
+  const { error } = await supabase.auth.signInWithOAuth({
+    provider: "google",
+    options: {
+      redirectTo: `${origin}${redirectPath}`,
+      queryParams: {
+        prompt: "select_account",
+      },
+    },
+  });
+  if (error) throw new Error(error.message);
+}
+
+export async function signOutAuth() {
+  const supabase = requireSupabase();
+  const { error } = await supabase.auth.signOut();
+  if (error) throw new Error(error.message);
+}
+
+export async function bootstrapOwnerProfile(
+  fullName: string
+): Promise<UserProfile> {
+  const supabase = requireSupabase();
+  const { data, error } = await supabase.rpc("bootstrap_owner_profile", {
+    p_full_name: fullName.trim(),
+  });
+  if (error) throw new Error(error.message);
+  return data as UserProfile;
+}
+
+export async function claimInvitedProfile(): Promise<UserProfile> {
+  const supabase = requireSupabase();
+  const { data, error } = await supabase.rpc("claim_invited_profile");
+  if (error) throw new Error(error.message);
+  return data as UserProfile;
+}
+
+export async function submitAccountForApproval(input: {
+  full_name: string;
+  phone?: string;
+  department?: string;
+  hub?: string;
+}): Promise<UserProfile> {
+  const supabase = requireSupabase();
+  const { data, error } = await supabase.rpc("submit_account_for_approval", {
+    p_full_name: input.full_name.trim(),
+    p_phone: input.phone?.trim() || null,
+    p_department: input.department?.trim() || null,
+    p_hub: input.hub?.trim() || null,
+  });
+  if (error) throw new Error(error.message);
+  return data as UserProfile;
+}
+
+export async function staffReviewAccountRequest(
+  profileId: string,
+  decision: "approve" | "reject",
+  role: "admin" | "employee" = "employee"
+): Promise<UserProfile> {
+  const supabase = requireSupabase();
+  const { data, error } = await supabase.rpc("staff_review_account_request", {
+    p_target_profile_id: profileId,
+    p_decision: decision,
+    p_role: role,
+  });
+  if (error) throw new Error(error.message);
+  return data as UserProfile;
+}
+
+export async function staffCreateAccount(input: {
+  full_name: string;
+  email: string;
+  password?: string;
+  role: "admin" | "employee";
+}): Promise<{ ok: boolean; mode?: string; message?: string; error?: string }> {
+  const supabase = requireSupabase();
+  const {
+    data: { session },
+  } = await supabase.auth.getSession();
+  if (!session?.access_token) {
+    throw new Error("Please sign in again before creating an account.");
+  }
+
+  const res = await fetch("/api/accounts/create", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${session.access_token}`,
+    },
+    body: JSON.stringify(input),
+  });
+
+  const data = (await res.json()) as {
+    ok: boolean;
+    mode?: string;
+    message?: string;
+    error?: string;
+  };
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || "Failed to create account.");
+  }
+  return data;
+}
+
+export async function fetchCurrentProfile(): Promise<UserProfile | null> {
+  const supabase = requireSupabase();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) return null;
+
+  const { data, error } = await supabase
+    .from("profiles")
+    .select("*")
+    .eq("id", user.id)
+    .maybeSingle();
+
+  if (error) throw new Error(error.message);
+  return (data as UserProfile | null) ?? null;
+}
+
+// ============================================================================
+// Owner & Admin Account Management
+// ============================================================================
+
+export async function listProfiles(): Promise<UserProfile[]> {
+  const supabase = requireSupabase();
+  const { data, error } = await supabase
+    .from("profiles")
+    .select("*")
+    .order("created_at", { ascending: true });
+  if (error) throw new Error(error.message);
+  return (data ?? []) as UserProfile[];
+}
+
+export async function listAccountInvites(): Promise<AccountInvite[]> {
+  const supabase = requireSupabase();
+  const { data, error } = await supabase
+    .from("account_invites")
+    .select("*")
+    .order("created_at", { ascending: false });
+  if (error) throw new Error(error.message);
+  return (data ?? []) as AccountInvite[];
+}
+
+export async function createAccountInvite(input: {
+  email: string;
+  full_name: string;
+  role: "admin" | "employee";
+  employee_id?: string | null;
+}): Promise<AccountInvite> {
+  const supabase = requireSupabase();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+
+  const { data, error } = await supabase
+    .from("account_invites")
+    .upsert(
+      {
+        email: input.email.trim().toLowerCase(),
+        full_name: input.full_name.trim(),
+        role: input.role,
+        employee_id: input.employee_id ?? null,
+        invited_by: user?.id ?? null,
+      },
+      { onConflict: "email" }
+    )
+    .select("*")
+    .single();
+  if (error) throw new Error(error.message);
+  return data as AccountInvite;
+}
+
+export async function deleteAccountInvite(id: string): Promise<void> {
+  const supabase = requireSupabase();
+  const { error } = await supabase.from("account_invites").delete().eq("id", id);
+  if (error) throw new Error(error.message);
+}
+
+export async function ownerSetUserRole(
+  profileId: string,
+  newRole: "admin" | "employee"
+): Promise<UserProfile> {
+  const supabase = requireSupabase();
+  const { data, error } = await supabase.rpc("owner_set_user_role", {
+    p_target_profile_id: profileId,
+    p_new_role: newRole,
+  });
+  if (error) throw new Error(error.message);
+  return data as UserProfile;
+}
+
+export async function ownerDeactivateAccount(profileId: string): Promise<void> {
+  const supabase = requireSupabase();
+  const { error } = await supabase.rpc("owner_deactivate_account", {
+    p_target_profile_id: profileId,
+  });
+  if (error) throw new Error(error.message);
+}
+
+export async function listAuditLogs(): Promise<AuditLog[]> {
+  const supabase = requireSupabase();
+  const { data, error } = await supabase
+    .from("audit_logs")
+    .select("*")
+    .order("created_at", { ascending: false })
+    .limit(50);
+  if (error) throw new Error(error.message);
+  return (data ?? []) as AuditLog[];
+}
+
+export async function recordAuditEntry(
+  action: string,
+  targetLabel: string,
+  details: Record<string, unknown> = {}
+): Promise<void> {
+  const supabase = getSupabaseClient();
+  if (!supabase) return;
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) return;
+
+  await supabase.from("audit_logs").insert({
+    actor_id: user.id,
+    actor_email: user.email ?? null,
+    action,
+    target_label: targetLabel,
+    details,
+  });
+}
+
+// ============================================================================
+// Kiosk 6-Digit Pairing PIN & Device Management
+// ============================================================================
+
+export async function generateKioskPairingPin(
+  hubName: string,
+  exitPin = "1234"
+): Promise<KioskPairingCode> {
+  const supabase = requireSupabase();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+
+  const pin = String(Math.floor(100000 + Math.random() * 900000));
+  const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString(); // 10 min
+
+  const { data, error } = await supabase
+    .from("kiosk_pairing_codes")
+    .insert({
+      code: pin,
+      hub_name: hubName.trim(),
+      exit_pin: exitPin.trim() || "1234",
+      created_by: user?.id ?? null,
+      expires_at: expiresAt,
+    })
+    .select("*")
+    .single();
+
+  if (error) throw new Error(error.message);
+
+  await recordAuditEntry("generate_kiosk_pin", hubName.trim(), {
+    expires_at: expiresAt,
+  });
+
+  return data as KioskPairingCode;
+}
+
+export async function listKioskPairingCodes(): Promise<KioskPairingCode[]> {
+  const supabase = requireSupabase();
+  const { data, error } = await supabase
+    .from("kiosk_pairing_codes")
+    .select("*")
+    .is("used_at", null)
+    .gt("expires_at", new Date().toISOString())
+    .order("created_at", { ascending: false });
+  if (error) throw new Error(error.message);
+  return (data ?? []) as KioskPairingCode[];
+}
+
+export async function listKioskDevices(): Promise<KioskDevice[]> {
+  const supabase = requireSupabase();
+  const { data, error } = await supabase
+    .from("kiosk_devices")
+    .select("*")
+    .order("paired_at", { ascending: false });
+  if (error) throw new Error(error.message);
+  return (data ?? []) as KioskDevice[];
+}
+
+export async function revokeKioskDevice(
+  deviceId: string,
+  hubName: string
+): Promise<void> {
+  const supabase = requireSupabase();
+  const { error } = await supabase
+    .from("kiosk_devices")
+    .update({ is_active: false })
+    .eq("id", deviceId);
+  if (error) throw new Error(error.message);
+
+  await recordAuditEntry("revoke_kiosk", hubName, { device_id: deviceId });
+}
+
+export async function pairKioskWithPin(pin: string): Promise<KioskSession> {
+  const supabase = requireSupabase();
+  const { data, error } = await supabase.rpc("pair_kiosk_with_pin", {
+    p_pin: pin.trim(),
+  });
+  if (error) throw new Error(error.message);
+  const session = data as KioskSession;
+  if (typeof window !== "undefined") {
+    window.localStorage.setItem(
+      KIOSK_SESSION_STORAGE_KEY,
+      JSON.stringify(session)
+    );
+  }
+  return session;
+}
+
+export async function verifyStoredKioskSession(): Promise<KioskSession | null> {
+  if (typeof window === "undefined") return null;
+  const raw = window.localStorage.getItem(KIOSK_SESSION_STORAGE_KEY);
+  if (!raw) return null;
+
+  try {
+    const parsed = JSON.parse(raw) as KioskSession;
+    const supabase = getSupabaseClient();
+    if (!supabase) return parsed;
+
+    const { data, error } = await supabase.rpc("verify_kiosk_token", {
+      p_token: parsed.device_token,
+    });
+    if (error || !data || !(data as { valid?: boolean }).valid) {
+      window.localStorage.removeItem(KIOSK_SESSION_STORAGE_KEY);
+      return null;
+    }
+    return parsed;
+  } catch {
+    window.localStorage.removeItem(KIOSK_SESSION_STORAGE_KEY);
+    return null;
+  }
+}
+
+export async function unlockKioskWithExitPin(
+  deviceToken: string,
+  exitPin: string
+): Promise<boolean> {
+  const supabase = requireSupabase();
+  const { data, error } = await supabase.rpc("verify_kiosk_exit_pin", {
+    p_token: deviceToken,
+    p_exit_pin: exitPin.trim(),
+  });
+  if (error) throw new Error(error.message);
+  if (Boolean(data) && typeof window !== "undefined") {
+    window.localStorage.removeItem(KIOSK_SESSION_STORAGE_KEY);
+    return true;
+  }
+  return false;
+}
