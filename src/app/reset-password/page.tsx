@@ -1,17 +1,54 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { PageLoader } from "@/components/PageLoader";
+import { VilfreshBrandMark } from "@/components/VilfreshBrandMark";
 import { updateUserPassword } from "@/lib/authService";
+import { getSupabaseClient } from "@/lib/supabase";
 
 export default function ResetPasswordPage() {
   const router = useRouter();
+  const [checkingSession, setCheckingSession] = useState(true);
+  const [hasRecoverySession, setHasRecoverySession] = useState(false);
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState(false);
+
+  useEffect(() => {
+    const supabase = getSupabaseClient();
+    if (!supabase) {
+      setCheckingSession(false);
+      return;
+    }
+
+    let active = true;
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((event, session) => {
+      if (!active) return;
+      if (event === "PASSWORD_RECOVERY" || Boolean(session)) {
+        setHasRecoverySession(true);
+        setCheckingSession(false);
+      }
+    });
+
+    void supabase.auth.getSession().then(({ data }) => {
+      if (!active) return;
+      if (data.session) {
+        setHasRecoverySession(true);
+      }
+      setCheckingSession(false);
+    });
+
+    return () => {
+      active = false;
+      subscription.unsubscribe();
+    };
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -42,86 +79,115 @@ export default function ResetPasswordPage() {
     }
   };
 
+  if (checkingSession) {
+    return <PageLoader />;
+  }
+
   return (
-    <div className="animate-vf-in mx-auto max-w-sm space-y-6 py-10">
-      <div className="space-y-2">
-        <img
-          src="/vilfresh-logo.png"
-          alt="VilFresh"
-          className="h-14 w-auto object-contain"
-        />
-        <h1 className="text-2xl font-bold text-gray-900">Set New Password</h1>
-        <p className="text-sm text-gray-500">
-          Enter a new password for your account.
-        </p>
-      </div>
-
-      {error && (
-        <p className="border-l-2 border-red-600 pl-3 text-xs text-red-700">
-          {error}
-        </p>
-      )}
-
-      {done ? (
-        <div className="space-y-3 border-l-2 border-green-600 pl-3">
-          <p className="text-sm font-medium text-green-800">
-            Password updated successfully. Redirecting to Sign In...
+    <div className="animate-vf-in mx-auto max-w-md py-6 sm:py-14">
+      <div className="vf-card space-y-6 p-7 sm:p-9">
+        <div className="space-y-1.5">
+          <VilfreshBrandMark className="h-12 w-auto" />
+          <p className="vf-eyebrow pt-1">Account Recovery</p>
+          <h1 className="font-display text-3xl font-medium text-ink">
+            Set New Password
+          </h1>
+          <p className="text-sm text-ink-muted">
+            {hasRecoverySession
+              ? "Choose a secure new password for your VilFresh account."
+              : "This page requires a valid password reset link from your email."}
           </p>
-          <Link
-            href="/login"
-            className="text-xs font-medium text-green-700 hover:underline"
-          >
-            Go to Sign In
-          </Link>
         </div>
-      ) : (
-        <form onSubmit={handleSubmit} className="space-y-4">
-          <div>
-            <label className="mb-1 block text-xs font-medium text-gray-700">
-              New Password
-            </label>
-            <input
-              type="password"
-              required
-              minLength={6}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="At least 6 characters"
-              className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-green-600 focus:outline-none"
-            />
-          </div>
 
-          <div>
-            <label className="mb-1 block text-xs font-medium text-gray-700">
-              Confirm New Password
-            </label>
-            <input
-              type="password"
-              required
-              minLength={6}
-              value={confirmPassword}
-              onChange={(e) => setConfirmPassword(e.target.value)}
-              placeholder="Re-enter password"
-              className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-green-600 focus:outline-none"
-            />
-          </div>
-
-          <button
-            type="submit"
-            disabled={busy}
-            className="w-full rounded-lg bg-green-600 py-2.5 text-sm font-medium text-white hover:bg-green-700 disabled:opacity-50"
+        {error && (
+          <p
+            role="alert"
+            className="rounded-xl border border-danger/25 bg-red-50/70 px-3.5 py-2.5 text-xs font-medium text-danger"
           >
-            {busy ? "Updating..." : "Update Password"}
-          </button>
+            {error}
+          </p>
+        )}
 
-          <Link
-            href="/login"
-            className="block text-center text-xs text-gray-500 hover:text-gray-900"
-          >
-            Back to Sign In
-          </Link>
-        </form>
-      )}
+        {done ? (
+          <div className="space-y-3 rounded-xl border border-moss/25 bg-cream/70 p-4">
+            <p className="text-sm font-medium text-forest">
+              Password updated successfully. Redirecting to Sign In...
+            </p>
+            <Link
+              href="/login"
+              className="text-xs font-semibold text-moss hover:underline"
+            >
+              Go to Sign In
+            </Link>
+          </div>
+        ) : !hasRecoverySession ? (
+          <div className="space-y-4">
+            <p className="rounded-xl bg-cream/70 p-4 text-xs leading-relaxed text-ink-soft">
+              Your reset link may have expired or was already used. Return to
+              Sign In and select <strong>Forgot password?</strong> to request a
+              fresh link.
+            </p>
+            <Link href="/login" className="vf-btn-primary w-full">
+              Return to Sign In
+            </Link>
+          </div>
+        ) : (
+          <form onSubmit={handleSubmit} className="space-y-4">
+            <div>
+              <label
+                htmlFor="reset-new-password"
+                className="mb-1.5 block text-xs font-semibold text-ink-soft"
+              >
+                New Password
+              </label>
+              <input
+                id="reset-new-password"
+                type="password"
+                required
+                minLength={6}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="At least 6 characters"
+                className="vf-input"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="reset-confirm-password"
+                className="mb-1.5 block text-xs font-semibold text-ink-soft"
+              >
+                Confirm New Password
+              </label>
+              <input
+                id="reset-confirm-password"
+                type="password"
+                required
+                minLength={6}
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                placeholder="Re-enter password"
+                className="vf-input"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={busy}
+              className="vf-btn-primary w-full"
+            >
+              {busy ? "Updating..." : "Update Password"}
+            </button>
+
+            <Link
+              href="/login"
+              className="flex min-h-[44px] items-center justify-center text-xs font-medium text-ink-muted hover:text-ink"
+            >
+              Back to Sign In
+            </Link>
+          </form>
+        )}
+      </div>
     </div>
   );
 }

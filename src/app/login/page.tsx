@@ -307,7 +307,7 @@ export default function LoginPage() {
       <div className="animate-vf-in mx-auto max-w-md py-8 sm:py-14">
         <div className="vf-card space-y-6 p-7 sm:p-8">
           <div className="space-y-2">
-            <VilfreshBrandMark className="h-10 w-12 text-forest" />
+            <VilfreshBrandMark className="h-12 w-auto" />
             <p className="vf-eyebrow pt-1 text-gold">Approval Pending</p>
             <h1 className="font-display text-3xl font-medium text-ink">
               Request Submitted
@@ -457,18 +457,11 @@ export default function LoginPage() {
         <KolamWatermark className="pointer-events-none absolute -bottom-16 -right-16 h-72 w-72 text-gold-light opacity-40" />
         <KolamWatermark className="pointer-events-none absolute -left-16 -top-16 h-56 w-56 text-sage opacity-25" />
 
-        <div className="relative z-10 flex items-center gap-3">
-          <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-white p-1.5 shadow-sm">
-            <VilfreshBrandMark className="h-8 w-8 text-forest" />
-          </div>
-          <div>
-            <p className="font-display text-xl font-medium tracking-tight text-white">
-              VilFresh
-            </p>
-            <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-gold-light">
-              Laymen Agro Ventures
-            </p>
-          </div>
+        <div className="relative z-10 flex items-center gap-3.5">
+          <VilfreshBrandMark onDark className="h-9 w-auto" />
+          <p className="border-l border-white/20 pl-3.5 text-[10px] font-semibold uppercase tracking-[0.18em] text-gold-light">
+            Laymen Agro Ventures
+          </p>
         </div>
 
         <div className="relative z-10 space-y-5">

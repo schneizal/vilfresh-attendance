@@ -98,13 +98,6 @@ const DEPARTMENTS = [
   "Office & Admin",
 ];
 
-const SHIFT_TEMPLATES = [
-  { label: "Morning Delivery", start: "05:30", end: "13:30" },
-  { label: "Collection Hub", start: "06:00", end: "14:00" },
-  { label: "Evening Run", start: "16:00", end: "20:00" },
-  { label: "Night Cold Chain", start: "22:00", end: "06:00" },
-] as const;
-
 function playCaptureChime(finalStep = false) {
   playChimeTone(finalStep ? 880 : 660, 0.18);
 }
@@ -141,9 +134,9 @@ export default function EmployeesPage() {
   const [phone, setPhone] = useState("");
   const [email, setEmail] = useState("");
   const [department, setDepartment] = useState(DEPARTMENTS[0]);
-  const [hubLocation, setHubLocation] = useState("Coimbatore Central");
-  const [shiftStart, setShiftStart] = useState("06:00");
-  const [shiftEnd, setShiftEnd] = useState("14:00");
+  const [hubLocation, setHubLocation] = useState("");
+  const [shiftStart, setShiftStart] = useState("");
+  const [shiftEnd, setShiftEnd] = useState("");
   const [workingDays, setWorkingDays] = useState<Weekday[]>([
     ...DEFAULT_WORKING_DAYS,
   ]);
@@ -425,8 +418,8 @@ export default function EmployeesPage() {
         email,
         department,
         hub_location: hubLocation,
-        shift_start: `${shiftStart}:00`,
-        shift_end: `${shiftEnd}:00`,
+        shift_start: shiftStart ? `${shiftStart}:00` : "06:00:00",
+        shift_end: shiftEnd ? `${shiftEnd}:00` : "14:00:00",
         working_days: workingDays,
         late_alert_exempt: lateAlertExempt,
         face_descriptors: samples,
@@ -465,6 +458,9 @@ export default function EmployeesPage() {
       setFullName("");
       setPhone("");
       setEmail("");
+      setHubLocation("");
+      setShiftStart("");
+      setShiftEnd("");
       setLateAlertExempt(false);
       setSamples([]);
       setCapturedAvatar((prev) => {
@@ -729,29 +725,8 @@ export default function EmployeesPage() {
         {/* Left: Stepped Enrollment Card */}
         <form onSubmit={handleSubmit} className="vf-card space-y-5 p-6">
           {!rescanEmployee && (
-            <div className="space-y-2 border-b border-line pb-4">
-              <div className="flex items-center justify-between">
-                <p className="vf-eyebrow">01 · Details &amp; Shift Template</p>
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {SHIFT_TEMPLATES.map((tpl) => (
-                  <button
-                    key={tpl.label}
-                    type="button"
-                    onClick={() => {
-                      setShiftStart(tpl.start);
-                      setShiftEnd(tpl.end);
-                    }}
-                    className={`rounded-full px-3 py-1 text-[11px] font-semibold transition ${
-                      shiftStart === tpl.start && shiftEnd === tpl.end
-                        ? "bg-forest text-white"
-                        : "bg-cream text-ink-soft hover:bg-cream-d"
-                    }`}
-                  >
-                    {tpl.label} ({tpl.start}–{tpl.end})
-                  </button>
-                ))}
-              </div>
+            <div className="border-b border-line pb-3">
+              <p className="vf-eyebrow">01 · Employee Details</p>
             </div>
           )}
           {rescanEmployee ? (
@@ -873,7 +848,7 @@ export default function EmployeesPage() {
               </label>
               <input
                 type="time"
-                required
+                required={!lateAlertExempt}
                 value={shiftStart}
                 onChange={(e) => setShiftStart(e.target.value)}
                 className="vf-input"
@@ -886,7 +861,7 @@ export default function EmployeesPage() {
               </label>
               <input
                 type="time"
-                required
+                required={!lateAlertExempt}
                 value={shiftEnd}
                 onChange={(e) => setShiftEnd(e.target.value)}
                 className="vf-input"

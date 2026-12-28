@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { PageLoader } from "@/components/PageLoader";
+import { VilfreshBrandMark } from "@/components/VilfreshBrandMark";
 import { useAuth } from "@/context/AuthContext";
 import {
   bootstrapOwnerProfile,
@@ -35,7 +36,6 @@ export default function FirstVisitOwnerSetupPage() {
     bootstrappingRef.current = true;
     (async () => {
       try {
-        // Respect server-side INITIAL_OWNER_EMAIL lock on Google OAuth too
         if (authUser.email) {
           const checkRes = await fetch("/api/setup/check", {
             method: "POST",
@@ -80,7 +80,6 @@ export default function FirstVisitOwnerSetupPage() {
     setInfo(null);
 
     try {
-      // Verify server-side INITIAL_OWNER_EMAIL lock (prevents first-visit hijacking)
       const checkRes = await fetch("/api/setup/check", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -155,101 +154,113 @@ export default function FirstVisitOwnerSetupPage() {
   }
 
   return (
-    <div className="animate-vf-in mx-auto max-w-sm space-y-6 py-10">
-      <div className="space-y-2">
-        <img
-          src="/vilfresh-logo.png"
-          alt="VilFresh"
-          className="h-14 w-auto object-contain"
-        />
-        <p className="pt-1 text-xs font-semibold uppercase tracking-wider text-green-700">
-          First-Time Setup
-        </p>
-        <h1 className="text-2xl font-bold text-gray-900">
-          Owner Setup
-        </h1>
-        <p className="text-sm text-gray-500">
-          Create the Owner account. Locks once completed.
-        </p>
-      </div>
-
-      {error && (
-        <p className="border-l-2 border-red-600 pl-3 text-xs text-red-700">
-          {error}
-        </p>
-      )}
-
-      {info && (
-        <p className="border-l-2 border-green-600 pl-3 text-xs text-green-800">
-          {info}
-        </p>
-      )}
-
-      <button
-        type="button"
-        onClick={() => void handleGoogleOwnerSetup()}
-        className="w-full rounded-lg border border-gray-300 bg-white py-2.5 text-sm font-medium text-gray-800 transition hover:bg-gray-50"
-      >
-        Continue with Google
-      </button>
-
-      <div className="flex items-center gap-3 text-xs text-gray-400">
-        <div className="h-px flex-1 bg-gray-200" />
-        <span>or</span>
-        <div className="h-px flex-1 bg-gray-200" />
-      </div>
-
-      <form onSubmit={handleCreateOwner} className="space-y-4">
-        <div>
-          <label className="mb-1 block text-xs font-medium text-gray-700">
-            Full Name
-          </label>
-          <input
-            required
-            value={fullName}
-            onChange={(e) => setFullName(e.target.value)}
-            placeholder="Owner name"
-            className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-green-600 focus:outline-none"
-          />
+    <div className="animate-vf-in mx-auto max-w-md py-6 sm:py-12">
+      <div className="vf-card space-y-6 p-7 sm:p-9">
+        <div className="space-y-2">
+          <VilfreshBrandMark className="h-12 w-auto" />
+          <p className="vf-eyebrow pt-1 text-gold">First-Time Setup</p>
+          <h1 className="font-display text-3xl font-medium text-ink">
+            Owner Setup
+          </h1>
+          <p className="text-sm text-ink-muted">
+            Create the primary VilFresh Owner account. This page locks
+            permanently once completed.
+          </p>
         </div>
 
-        <div>
-          <label className="mb-1 block text-xs font-medium text-gray-700">
-            Email
-          </label>
-          <input
-            type="email"
-            required
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            placeholder="owner@gmail.com"
-            className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-green-600 focus:outline-none"
-          />
-        </div>
+        {error && (
+          <p
+            role="alert"
+            className="rounded-xl border border-danger/25 bg-red-50/70 px-3.5 py-2.5 text-xs font-medium text-danger"
+          >
+            {error}
+          </p>
+        )}
 
-        <div>
-          <label className="mb-1 block text-xs font-medium text-gray-700">
-            Password
-          </label>
-          <input
-            type="password"
-            required
-            minLength={6}
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            placeholder="At least 6 characters"
-            className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-green-600 focus:outline-none"
-          />
-        </div>
+        {info && (
+          <p className="rounded-xl border border-moss/25 bg-cream/70 px-3.5 py-2.5 text-xs font-medium text-forest">
+            {info}
+          </p>
+        )}
 
         <button
-          type="submit"
-          disabled={submitting}
-          className="w-full rounded-lg bg-green-600 py-2.5 text-sm font-medium text-white transition hover:bg-green-700 disabled:opacity-50"
+          type="button"
+          onClick={() => void handleGoogleOwnerSetup()}
+          className="vf-btn-ghost min-h-[44px] w-full text-sm font-semibold"
         >
-          {submitting ? "Creating..." : "Create Owner Account"}
+          Continue with Google
         </button>
-      </form>
+
+        <div className="flex items-center gap-3 text-[11px] font-medium uppercase tracking-widest text-ink-muted">
+          <div className="h-px flex-1 bg-line" />
+          <span>or</span>
+          <div className="h-px flex-1 bg-line" />
+        </div>
+
+        <form onSubmit={handleCreateOwner} className="space-y-4">
+          <div>
+            <label
+              htmlFor="owner-name"
+              className="mb-1.5 block text-xs font-semibold text-ink-soft"
+            >
+              Full Name
+            </label>
+            <input
+              id="owner-name"
+              required
+              value={fullName}
+              onChange={(e) => setFullName(e.target.value)}
+              placeholder="Owner name"
+              className="vf-input"
+            />
+          </div>
+
+          <div>
+            <label
+              htmlFor="owner-email"
+              className="mb-1.5 block text-xs font-semibold text-ink-soft"
+            >
+              Email
+            </label>
+            <input
+              id="owner-email"
+              type="email"
+              required
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="owner@gmail.com"
+              className="vf-input"
+            />
+          </div>
+
+          <div>
+            <label
+              htmlFor="owner-password"
+              className="mb-1.5 block text-xs font-semibold text-ink-soft"
+            >
+              Password
+            </label>
+            <input
+              id="owner-password"
+              type="password"
+              required
+              minLength={6}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="At least 6 characters"
+              className="vf-input"
+            />
+          </div>
+
+          <button
+            type="submit"
+            disabled={submitting}
+            className="vf-btn-primary w-full"
+          >
+            {submitting ? "Creating..." : "Create Owner Account"}
+          </button>
+        </form>
+      </div>
     </div>
   );
 }
