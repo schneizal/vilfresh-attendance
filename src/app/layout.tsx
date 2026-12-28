@@ -88,6 +88,15 @@ export const metadata: Metadata = {
     images: ["/vilfresh-logo.png"],
   },
   ...(googleVerification ? { verification: { google: googleVerification } } : {}),
+  icons: {
+    icon: [
+      { url: "/favicon.ico", sizes: "any" },
+      { url: "/favicon-48x48.png", type: "image/png", sizes: "48x48" },
+      { url: "/icon-192.png", type: "image/png", sizes: "192x192" },
+    ],
+    shortcut: "/favicon.ico",
+    apple: "/apple-icon.png",
+  },
   manifest: "/manifest.webmanifest",
   appleWebApp: {
     capable: true,
