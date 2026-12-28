@@ -12,7 +12,6 @@ import {
   RefreshCw,
   Trash2,
 } from "lucide-react";
-import { EmployeeAvatar } from "@/components/EmployeeAvatar";
 import { EmployeeProfileDrawer } from "@/components/EmployeeProfileDrawer";
 import { PageLoader } from "@/components/PageLoader";
 import { TableSkeleton } from "@/components/Skeleton";
@@ -31,7 +30,6 @@ import {
   markAllNotificationsRead,
   markNotificationRead,
 } from "@/lib/attendanceService";
-import { resolveAvatarUrls } from "@/lib/avatarService";
 import { buildGoogleMapsUrl } from "@/lib/locationService";
 import { sendTestPushToThisDevice } from "@/lib/pushService";
 import { getSupabaseClient } from "@/lib/supabase";
@@ -95,7 +93,6 @@ export default function LogbookPage() {
   const [leaves, setLeaves] = useState<AttendanceLeave[]>([]);
   const [lateRecords, setLateRecords] = useState<EmployeeLateRecord[]>([]);
   const [notifications, setNotifications] = useState<NotificationLog[]>([]);
-  const [avatarUrls, setAvatarUrls] = useState<Record<string, string>>({});
   const [profileDrawerEmpId, setProfileDrawerEmpId] = useState<string | null>(
     null
   );
@@ -158,17 +155,6 @@ export default function LogbookPage() {
       setLeaves(fetchedLeaves);
       setLateRecords(fetchedRecords);
       setNotifications(fetchedAlerts);
-
-      const avatarPaths = [
-        ...fetchedRecords.map((r) => r.employee.photo_url),
-        ...fetchedLogs.map((l) => l.employee?.photo_url),
-        ...fetchedExceptions.map((l) => l.employee?.photo_url),
-      ].filter((p): p is string => Boolean(p));
-      if (avatarPaths.length > 0) {
-        void resolveAvatarUrls(avatarPaths).then((resolved) => {
-          setAvatarUrls((prev) => ({ ...prev, ...resolved }));
-        });
-      }
     } catch (err) {
       setError(
         err instanceof Error
@@ -1196,30 +1182,19 @@ export default function LogbookPage() {
                           className="cursor-pointer transition hover:bg-cream/40"
                         >
                           <td className="py-3 pr-4">
-                            <div className="flex items-center gap-3">
-                              <EmployeeAvatar
-                                name={log.employee?.full_name ?? "Unknown"}
-                                src={
-                                  log.employee?.photo_url
-                                    ? avatarUrls[log.employee.photo_url]
-                                    : undefined
-                                }
-                                size="sm"
-                              />
-                              <div className="min-w-0">
-                                <div className="flex items-center gap-1.5">
-                                  <p className="truncate font-semibold text-ink">
-                                    {log.employee?.full_name ?? "Unknown"}
-                                  </p>
-                                  <span className="shrink-0 rounded-full bg-sage/15 px-2 py-0.5 text-[10px] font-semibold text-moss">
-                                    Remote
-                                  </span>
-                                </div>
-                                <p className="text-xs text-ink-muted">
-                                  {log.employee?.employee_code ??
-                                    log.employee_id.slice(0, 8)}
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <p className="truncate font-semibold text-ink">
+                                  {log.employee?.full_name ?? "Unknown"}
                                 </p>
+                                <span className="shrink-0 rounded-full bg-sage/15 px-2 py-0.5 text-[10px] font-semibold text-moss">
+                                  Remote
+                                </span>
                               </div>
+                              <p className="text-xs text-ink-muted">
+                                {log.employee?.employee_code ??
+                                  log.employee_id.slice(0, 8)}
+                              </p>
                             </div>
                           </td>
                           <td className="py-3 pr-4 text-xs">
@@ -1275,25 +1250,14 @@ export default function LogbookPage() {
                         className="cursor-pointer transition hover:bg-cream/40"
                       >
                         <td className="py-3 pr-4">
-                          <div className="flex items-center gap-3">
-                            <EmployeeAvatar
-                              name={log.employee?.full_name ?? "Unknown"}
-                              src={
-                                log.employee?.photo_url
-                                  ? avatarUrls[log.employee.photo_url]
-                                  : undefined
-                              }
-                              size="sm"
-                            />
-                            <div className="min-w-0">
-                              <p className="truncate font-semibold text-ink">
-                                {log.employee?.full_name ?? "Unknown"}
-                              </p>
-                              <p className="text-xs text-ink-muted">
-                                {log.employee?.employee_code ??
-                                  log.employee_id.slice(0, 8)}
-                              </p>
-                            </div>
+                          <div className="min-w-0">
+                            <p className="truncate font-semibold text-ink">
+                              {log.employee?.full_name ?? "Unknown"}
+                            </p>
+                            <p className="text-xs text-ink-muted">
+                              {log.employee?.employee_code ??
+                                log.employee_id.slice(0, 8)}
+                            </p>
                           </div>
                         </td>
                         <td className="py-3 pr-4 text-xs">
@@ -1451,24 +1415,13 @@ export default function LogbookPage() {
                         className="cursor-pointer transition hover:bg-cream/40"
                       >
                         <td className="py-3 pr-4">
-                          <div className="flex items-center gap-3">
-                            <EmployeeAvatar
-                              name={emp.full_name}
-                              src={
-                                emp.photo_url
-                                  ? avatarUrls[emp.photo_url]
-                                  : undefined
-                              }
-                              size="sm"
-                            />
-                            <div className="min-w-0">
-                              <p className="truncate font-semibold text-ink">
-                                {emp.full_name}
-                              </p>
-                              <p className="text-xs text-ink-muted">
-                                {emp.employee_code}
-                              </p>
-                            </div>
+                          <div className="min-w-0">
+                            <p className="truncate font-semibold text-ink">
+                              {emp.full_name}
+                            </p>
+                            <p className="text-xs text-ink-muted">
+                              {emp.employee_code}
+                            </p>
                           </div>
                         </td>
                         <td className="py-3 pr-4 text-xs text-ink-soft">
@@ -1619,25 +1572,14 @@ export default function LogbookPage() {
                       className="cursor-pointer transition hover:bg-cream/40"
                     >
                       <td className="py-3 pr-4">
-                        <div className="flex items-center gap-3">
-                          <EmployeeAvatar
-                            name={log.employee?.full_name ?? "Unknown"}
-                            src={
-                              log.employee?.photo_url
-                                ? avatarUrls[log.employee.photo_url]
-                                : undefined
-                            }
-                            size="sm"
-                          />
-                          <div className="min-w-0">
-                            <p className="truncate font-semibold text-ink">
-                              {log.employee?.full_name ?? "Unknown"}
-                            </p>
-                            <p className="text-xs text-ink-muted">
-                              {log.employee?.employee_code ??
-                                log.employee_id.slice(0, 8)}
-                            </p>
-                          </div>
+                        <div className="min-w-0">
+                          <p className="truncate font-semibold text-ink">
+                            {log.employee?.full_name ?? "Unknown"}
+                          </p>
+                          <p className="text-xs text-ink-muted">
+                            {log.employee?.employee_code ??
+                              log.employee_id.slice(0, 8)}
+                          </p>
                         </div>
                       </td>
                       <td className="py-3 pr-4 text-xs">
@@ -1713,25 +1655,14 @@ export default function LogbookPage() {
                       className="cursor-pointer transition hover:bg-cream/40"
                     >
                       <td className="py-3 pr-4">
-                        <div className="flex items-center gap-3">
-                          <EmployeeAvatar
-                            name={rec.employee.full_name}
-                            src={
-                              rec.employee.photo_url
-                                ? avatarUrls[rec.employee.photo_url]
-                                : undefined
-                            }
-                            size="sm"
-                          />
-                          <div className="min-w-0">
-                            <p className="truncate font-semibold text-ink">
-                              {rec.employee.full_name}
-                            </p>
-                            <p className="text-xs text-ink-muted">
-                              {rec.employee.employee_code} ·{" "}
-                              {rec.employee.hub_location}
-                            </p>
-                          </div>
+                        <div className="min-w-0">
+                          <p className="truncate font-semibold text-ink">
+                            {rec.employee.full_name}
+                          </p>
+                          <p className="text-xs text-ink-muted">
+                            {rec.employee.employee_code} ·{" "}
+                            {rec.employee.hub_location}
+                          </p>
                         </div>
                       </td>
                       <td className="py-3 pr-4 text-xs">
@@ -2065,7 +1996,6 @@ export default function LogbookPage() {
             open={Boolean(profileDrawerEmpId && emp)}
             employee={emp}
             lateRecord={rec}
-            avatarUrl={emp?.photo_url ? avatarUrls[emp.photo_url] : null}
             onClose={() => setProfileDrawerEmpId(null)}
             onEditAttendanceLog={(log) => {
               setProfileDrawerEmpId(null);

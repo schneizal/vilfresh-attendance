@@ -19,6 +19,7 @@ import {
   getEmployeeProfileHistory,
   getWeekdayForIsoDate,
 } from "@/lib/attendanceService";
+import { resolveSingleAvatarUrl } from "@/lib/avatarService";
 import { buildGoogleMapsUrl } from "@/lib/locationService";
 import { computeWorkedHours, formatIstTime } from "@/lib/timeUtils";
 import {
@@ -57,7 +58,26 @@ export function EmployeeProfileDrawer({
     []
   );
   const [leaves, setLeaves] = useState<AttendanceLeave[]>([]);
+  const [resolvedAvatarUrl, setResolvedAvatarUrl] = useState<string | null>(
+    null
+  );
   const [zoomOpen, setZoomOpen] = useState(false);
+
+  useEffect(() => {
+    if (!open || !employee?.photo_url || avatarUrl) {
+      setResolvedAvatarUrl(null);
+      return;
+    }
+    let active = true;
+    void resolveSingleAvatarUrl(employee.photo_url).then((url) => {
+      if (active) setResolvedAvatarUrl(url);
+    });
+    return () => {
+      active = false;
+    };
+  }, [avatarUrl, employee?.photo_url, open]);
+
+  const effectiveAvatarUrl = avatarUrl ?? resolvedAvatarUrl;
 
   useEffect(() => {
     if (!open) {
@@ -179,10 +199,10 @@ export function EmployeeProfileDrawer({
             <div className="flex min-w-0 items-center gap-4">
               <EmployeeAvatar
                 name={employee.full_name}
-                src={avatarUrl}
+                src={effectiveAvatarUrl}
                 size="xl"
-                ring={Boolean(avatarUrl)}
-                onClick={avatarUrl ? () => setZoomOpen(true) : undefined}
+                ring={Boolean(effectiveAvatarUrl)}
+                onClick={effectiveAvatarUrl ? () => setZoomOpen(true) : undefined}
               />
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
@@ -535,7 +555,7 @@ export function EmployeeProfileDrawer({
       </div>
 
       {/* Portrait Lightbox */}
-      {zoomOpen && avatarUrl && (
+      {zoomOpen && effectiveAvatarUrl && (
         <div
           role="dialog"
           aria-modal="true"
@@ -562,7 +582,7 @@ export function EmployeeProfileDrawer({
             </div>
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
-              src={avatarUrl}
+              src={effectiveAvatarUrl}
               alt={employee.full_name}
               className="aspect-square w-full rounded-2xl object-cover"
             />
