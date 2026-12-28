@@ -2,7 +2,17 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Loader2, MapPin, ScanFace, Video, WifiOff } from "lucide-react";
+import {
+  AlertTriangle,
+  Languages,
+  Loader2,
+  MapPin,
+  ScanFace,
+  SunMedium,
+  Video,
+  WifiOff,
+} from "lucide-react";
+import { PageLoader } from "@/components/PageLoader";
 import {
   playSuccessChime,
   SuccessTickOverlay,
@@ -10,6 +20,8 @@ import {
 import { useAuth } from "@/context/AuthContext";
 import { useCameraDevices } from "@/hooks/useCameraDevices";
 import {
+  clearFailedOfflineQueue,
+  getFailedOfflineQueue,
   getOfflineQueue,
   listEmployees,
   listKioskEmployees,
@@ -19,10 +31,12 @@ import {
 } from "@/lib/attendanceService";
 import { sendKioskHeartbeat } from "@/lib/authService";
 import {
-  checkBasicLiveness,
+  captureVerifiedFaceBurst,
   detectSingleFaceDescriptor,
+  estimateVideoBrightness,
   loadFaceModels,
   matchEmployeeFace,
+  warmupFaceModels,
 } from "@/lib/faceRecognition";
 import {
   captureCurrentLocation,
@@ -36,6 +50,43 @@ interface StatusMessage {
   subtitle?: string;
 }
 
+const COPY = {
+  en: {
+    subtitle: "Look at the camera to check in or out.",
+    looking: "Looking for a face...",
+    lookingSub: "Face the camera clearly inside the frame.",
+    blink: "Blink or turn slightly",
+    notMatched: "Face not recognized",
+    notMatchedSub: "Adjust lighting or ask an Admin to re-scan your face.",
+    ambiguous: "Multiple close matches",
+    ambiguousSub: "Step closer alone in front of the camera and retry.",
+    lowLight: "Low light detected — face the light for faster matching.",
+    scanNow: "Scan Now",
+    verifying: "Verifying...",
+    autoOn: "Auto-Scan On",
+    autoOff: "Auto-Scan Off",
+    checkedIn: "Checked In",
+    checkedOut: "Checked Out",
+  },
+  ta: {
+    subtitle: "உள்ளே / வெளியே பதிவு செய்ய கேமராவைப் பார்க்கவும்.",
+    looking: "முகத்தைத் தேடுகிறது...",
+    lookingSub: "கேமராவின் நடுவில் தெளிவாக நிற்கவும்.",
+    blink: "கண் சிமிட்டவும் அல்லது லேசாக அசையவும்",
+    notMatched: "முகம் அடையாளம் காணப்படவில்லை",
+    notMatchedSub: "வெளிச்சத்தைச் சரிசெய்யவும் அல்லது நிர்வாகியை அணுகவும்.",
+    ambiguous: "ஒன்றுக்கு மேற்பட்ட முகங்கள் பொருந்துகின்றன",
+    ambiguousSub: "தனியாகக் கேமரா அருகில் நின்று மீண்டும் முயற்சிக்கவும்.",
+    lowLight: "வெளிச்சம் குறைவாக உள்ளது — வெளிச்சத்தை நோக்கி நிற்கவும்.",
+    scanNow: "ஸ்கேன் செய்க",
+    verifying: "சரிபார்க்கிறது...",
+    autoOn: "தானியங்கி ஆன்",
+    autoOff: "தானியங்கி ஆஃப்",
+    checkedIn: "உள்ளே பதிவு",
+    checkedOut: "வெளியே பதிவு",
+  },
+} as const;
+
 export default function KioskPage() {
   const router = useRouter();
   const { loading: authLoading, profile, kioskSession, setKioskSession } =
@@ -43,17 +94,25 @@ export default function KioskPage() {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const lastScanRef = useRef<number>(0);
+  const scanningRef = useRef<boolean>(false);
+  const timeoutStreakRef = useRef<number>(0);
 
   const { devices, selectedDeviceId, setSelectedDeviceId, refreshDevices } =
     useCameraDevices();
 
+  const [lang, setLang] = useState<"en" | "ta">("en");
+  const [clockText, setClockText] = useState("");
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [modelsReady, setModelsReady] = useState(false);
   const [cameraReady, setCameraReady] = useState(false);
+  const [initAttempt, setInitAttempt] = useState(0);
+  const [cameraRetryTick, setCameraRetryTick] = useState(0);
+  const [lowLight, setLowLight] = useState(false);
   const [autoScan, setAutoScan] = useState(true);
   const [scanning, setScanning] = useState(false);
   const [isOnline, setIsOnline] = useState(true);
   const [offlineCount, setOfflineCount] = useState(0);
+  const [failedCount, setFailedCount] = useState(0);
   const [statusMsg, setStatusMsg] = useState<StatusMessage | null>(null);
   const [successTick, setSuccessTick] = useState<{
     title: string;
@@ -63,17 +122,44 @@ export default function KioskPage() {
   const [location, setLocation] = useState<GeoLocationData | null>(null);
   const [locationStatus, setLocationStatus] = useState<string>("Locating...");
 
+  const t = COPY[lang];
+
+  const isAuthorized =
+    Boolean(kioskSession) ||
+    profile?.role === "owner" ||
+    profile?.role === "admin";
+
+  // Live IST clock for terminal header
+  useEffect(() => {
+    const updateClock = () => {
+      setClockText(
+        new Intl.DateTimeFormat("en-IN", {
+          timeZone: "Asia/Kolkata",
+          hour: "2-digit",
+          minute: "2-digit",
+          second: "2-digit",
+          hour12: true,
+        }).format(new Date())
+      );
+    };
+    updateClock();
+    const id = window.setInterval(updateClock, 1000);
+    return () => window.clearInterval(id);
+  }, []);
+
   const refreshLocation = useCallback(async () => {
     setLocationStatus("Detecting GPS...");
     try {
-      const loc = await captureCurrentLocation();
+      const loc = await captureCurrentLocation({
+        kioskToken: kioskSession?.device_token ?? null,
+      });
       setLocation(loc);
       setLocationStatus(loc.label);
     } catch {
       setLocation(null);
       setLocationStatus("Location unavailable");
     }
-  }, []);
+  }, [kioskSession?.device_token]);
 
   const stopCamera = useCallback(() => {
     if (streamRef.current) {
@@ -111,6 +197,15 @@ export default function KioskPage() {
         }
 
         streamRef.current = stream;
+        const videoTrack = stream.getVideoTracks()[0];
+        if (videoTrack) {
+          videoTrack.onended = () => {
+            if (!isCancelled()) {
+              setCameraReady(false);
+              window.setTimeout(() => setCameraRetryTick((n) => n + 1), 1500);
+            }
+          };
+        }
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
           await videoRef.current.play();
@@ -132,11 +227,12 @@ export default function KioskPage() {
     [refreshDevices, stopCamera]
   );
 
-  // Track online/offline state & auto-sync queued check-ins when reconnected
+  // Track online/offline & auto-sync queued check-ins
   useEffect(() => {
     if (typeof window === "undefined") return;
     setIsOnline(navigator.onLine);
     setOfflineCount(getOfflineQueue().length);
+    setFailedCount(getFailedOfflineQueue().length);
 
     const handleOnline = async () => {
       setIsOnline(true);
@@ -146,11 +242,12 @@ export default function KioskPage() {
           : await listEmployees();
         setEmployees(refreshed);
       } catch {
-        // Non-fatal on reconnect
+        // Non-fatal
       }
       if (kioskSession) {
         const res = await syncOfflineKioskQueue(kioskSession.device_token);
         setOfflineCount(res.remaining);
+        setFailedCount(res.failed);
         if (res.synced > 0) {
           setStatusMsg({
             kind: "success",
@@ -172,22 +269,29 @@ export default function KioskPage() {
 
   useEffect(() => {
     if (authLoading) return;
-    const allowed =
-      Boolean(kioskSession) ||
-      profile?.role === "owner" ||
-      profile?.role === "admin";
-    if (!allowed) {
+    if (!isAuthorized) {
       router.replace("/login");
     }
-  }, [authLoading, kioskSession, profile, router]);
+  }, [authLoading, isAuthorized, router]);
 
   useEffect(() => {
+    if (!isAuthorized) return;
     void refreshLocation();
-  }, [refreshLocation]);
+  }, [isAuthorized, refreshLocation]);
+
+  // Retry GPS periodically if initial lookup failed
+  useEffect(() => {
+    if (!isAuthorized || location) return;
+    const retry = window.setInterval(() => {
+      if (navigator.onLine) void refreshLocation();
+    }, 30000);
+    return () => window.clearInterval(retry);
+  }, [isAuthorized, location, refreshLocation]);
 
   useEffect(() => {
-    if (authLoading) return;
+    if (authLoading || !isAuthorized) return;
     let active = true;
+    setError(null);
     (async () => {
       try {
         const loadEmps = kioskSession
@@ -200,11 +304,14 @@ export default function KioskPage() {
         if (!active) return;
         setEmployees(loadedEmployees);
         setModelsReady(true);
+        void warmupFaceModels();
 
-        // Attempt to sync any previously queued offline check-ins on startup
         if (kioskSession && navigator.onLine && getOfflineQueue().length > 0) {
           const syncRes = await syncOfflineKioskQueue(kioskSession.device_token);
-          if (active) setOfflineCount(syncRes.remaining);
+          if (active) {
+            setOfflineCount(syncRes.remaining);
+            setFailedCount(syncRes.failed);
+          }
         }
       } catch (err) {
         if (!active) return;
@@ -217,9 +324,9 @@ export default function KioskPage() {
     return () => {
       active = false;
     };
-  }, [authLoading, kioskSession]);
+  }, [authLoading, initAttempt, isAuthorized, kioskSession]);
 
-  // Keep kiosk screen awake while running (Screen Wake Lock API)
+  // Keep screen awake
   useEffect(() => {
     if (typeof navigator === "undefined" || !("wakeLock" in navigator)) return;
     let wakeLock: WakeLockSentinel | null = null;
@@ -230,7 +337,7 @@ export default function KioskPage() {
         if (document.visibilityState !== "visible" || disposed) return;
         wakeLock = await navigator.wakeLock.request("screen");
       } catch {
-        // Ignore browser restrictions (battery saver / unsupported)
+        // Ignore restrictions
       }
     };
 
@@ -247,9 +354,9 @@ export default function KioskPage() {
     };
   }, []);
 
-  // Auto-sync employee profiles every 5 minutes so newly enrolled staff appear without reloading
+  // Periodic employee sync & 2-min heartbeat
   useEffect(() => {
-    if (authLoading) return;
+    if (authLoading || !isAuthorized) return;
     const interval = window.setInterval(async () => {
       if (!navigator.onLine) return;
       try {
@@ -258,14 +365,12 @@ export default function KioskPage() {
           : await listEmployees();
         setEmployees(refreshed);
       } catch {
-        // Silent background refresh
+        // Silent
       }
     }, 5 * 60 * 1000);
-
     return () => window.clearInterval(interval);
-  }, [authLoading, kioskSession]);
+  }, [authLoading, isAuthorized, kioskSession]);
 
-  // 2-minute Kiosk heartbeat for Online/Offline monitoring & instant remote revocation
   useEffect(() => {
     if (!kioskSession) return;
     const ping = async () => {
@@ -276,23 +381,39 @@ export default function KioskPage() {
         router.replace("/login");
       }
     };
-
     void ping();
     const interval = window.setInterval(() => void ping(), 2 * 60 * 1000);
     return () => window.clearInterval(interval);
   }, [kioskSession, router, setKioskSession]);
 
   useEffect(() => {
+    if (authLoading || !isAuthorized) return;
     let cancelled = false;
     void startCamera(selectedDeviceId, () => cancelled);
     return () => {
       cancelled = true;
       stopCamera();
     };
-  }, [selectedDeviceId, startCamera, stopCamera]);
+  }, [authLoading, cameraRetryTick, isAuthorized, selectedDeviceId, startCamera, stopCamera]);
+
+  // Recover camera stream cleanly when tablet/browser returns to foreground
+  useEffect(() => {
+    if (!isAuthorized) return;
+    const handleVisible = () => {
+      if (document.visibilityState !== "visible") return;
+      const tracks = streamRef.current?.getVideoTracks() ?? [];
+      const hasLiveTrack = tracks.some((tr) => tr.readyState === "live");
+      if (!hasLiveTrack) {
+        setCameraRetryTick((n) => n + 1);
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisible);
+    return () => document.removeEventListener("visibilitychange", handleVisible);
+  }, [isAuthorized]);
 
   const runScan = useCallback(async () => {
-    if (!videoRef.current || !cameraReady || !modelsReady || scanning) return;
+    if (!videoRef.current || !cameraReady || !modelsReady || scanningRef.current)
+      return;
     const enrolledWithFace = employees.filter(
       (e) => e.face_descriptors && e.face_descriptors.length > 0
     );
@@ -305,40 +426,65 @@ export default function KioskPage() {
       return;
     }
 
+    scanningRef.current = true;
     setScanning(true);
     try {
-      const frame1 = await detectSingleFaceDescriptor(videoRef.current);
-      if (!frame1) {
+      const luma = estimateVideoBrightness(videoRef.current);
+      setLowLight(luma < 52);
+
+      const burst = await captureVerifiedFaceBurst(videoRef.current, {
+        maxFrames: 4,
+        intervalMs: 220,
+      });
+
+      if (burst.status === "timeout") {
+        timeoutStreakRef.current += 1;
         setStatusMsg({
           kind: "neutral",
-          title: "Looking for a face...",
-          subtitle: "Face the camera clearly.",
+          title: "Camera busy — retrying...",
+          subtitle: "Hold steady while the scanner refreshes.",
+        });
+        if (timeoutStreakRef.current >= 2) {
+          timeoutStreakRef.current = 0;
+          setCameraRetryTick((n) => n + 1);
+        }
+        return;
+      }
+
+      timeoutStreakRef.current = 0;
+
+      if (burst.status === "no_face" || burst.status === "lost_face") {
+        setStatusMsg({
+          kind: "neutral",
+          title: t.looking,
+          subtitle: t.lookingSub,
         });
         return;
       }
 
-      // Brief 420ms second frame for basic anti-spoofing liveness check
-      await new Promise((r) => window.setTimeout(r, 420));
-      if (!videoRef.current) return;
-      const frame2 = await detectSingleFaceDescriptor(videoRef.current);
-      if (!frame2) return;
-
-      const liveness = checkBasicLiveness(frame1, frame2);
-      if (!liveness.live) {
+      if (burst.status === "liveness_failed") {
         setStatusMsg({
           kind: "neutral",
-          title: "Blink or move slightly",
-          subtitle: liveness.reason,
+          title: t.blink,
+          subtitle: burst.reason,
         });
         return;
       }
 
-      const match = matchEmployeeFace(frame2.descriptor, enrolledWithFace);
+      const match = matchEmployeeFace(burst.sample.descriptor, enrolledWithFace);
+      if (match.ambiguous) {
+        setStatusMsg({
+          kind: "neutral",
+          title: t.ambiguous,
+          subtitle: t.ambiguousSub,
+        });
+        return;
+      }
       if (!match.matched || !match.employee) {
         setStatusMsg({
           kind: "neutral",
-          title: "Face not recognized",
-          subtitle: "Adjust lighting or ask an Admin to re-register your face.",
+          title: t.notMatched,
+          subtitle: t.notMatchedSub,
         });
         return;
       }
@@ -363,12 +509,14 @@ export default function KioskPage() {
 
       if (isSuccess) {
         playSuccessChime();
-        const timeNow = new Date().toLocaleTimeString([], {
+        const timeNow = new Intl.DateTimeFormat("en-IN", {
+          timeZone: "Asia/Kolkata",
           hour: "2-digit",
           minute: "2-digit",
-        });
+          hour12: true,
+        }).format(new Date());
         setSuccessTick({
-          title: result.action === "check_in" ? "Checked In" : "Checked Out",
+          title: result.action === "check_in" ? t.checkedIn : t.checkedOut,
           subtitle: `${match.employee.full_name} (${match.employee.employee_code}) · ${timeNow}`,
         });
         window.setTimeout(() => setSuccessTick(null), 3000);
@@ -389,12 +537,28 @@ export default function KioskPage() {
         subtitle: err instanceof Error ? err.message : "Unexpected error",
       });
     } finally {
+      scanningRef.current = false;
       setScanning(false);
     }
-  }, [cameraReady, employees, kioskSession, location, modelsReady, scanning]);
+  }, [
+    cameraReady,
+    employees,
+    kioskSession,
+    location,
+    modelsReady,
+    t.ambiguous,
+    t.ambiguousSub,
+    t.blink,
+    t.checkedIn,
+    t.checkedOut,
+    t.looking,
+    t.lookingSub,
+    t.notMatched,
+    t.notMatchedSub,
+  ]);
 
   useEffect(() => {
-    if (!autoScan || !cameraReady || !modelsReady) return;
+    if (!autoScan || !cameraReady || !modelsReady || !isAuthorized) return;
     const timer = window.setInterval(() => {
       const now = Date.now();
       if (now < lastScanRef.current) return;
@@ -402,38 +566,60 @@ export default function KioskPage() {
       void runScan();
     }, 1800);
     return () => window.clearInterval(timer);
-  }, [autoScan, cameraReady, modelsReady, runScan]);
+  }, [autoScan, cameraReady, isAuthorized, modelsReady, runScan]);
+
+  if (authLoading || !isAuthorized) {
+    return <PageLoader />;
+  }
 
   const faceEnrolledCount = employees.filter(
     (e) => e.face_descriptors && e.face_descriptors.length > 0
   ).length;
 
   return (
-    <div className="animate-vf-in mx-auto max-w-2xl space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="animate-vf-in mx-auto max-w-3xl overflow-hidden rounded-[24px] bg-forest-deep p-5 text-cream shadow-xl sm:p-7">
+      {/* Terminal Top Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/10 pb-4">
         <div>
-          <h1 className="text-xl font-bold text-gray-900">
-            {kioskSession ? kioskSession.hub_name : "Attendance Kiosk"}
-          </h1>
-          <p className="text-sm text-gray-500">
-            Look at the camera to check in or out.
+          <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-gold-light">
+            {kioskSession ? kioskSession.hub_name : "Hub Face Kiosk"}
           </p>
+          <p className="font-display mt-0.5 text-3xl font-medium tabular-nums text-white">
+            {clockText || "--:--:--"}
+          </p>
+          <p className="text-xs text-cream/70">{t.subtitle}</p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1.5 rounded-lg border border-gray-200 px-2.5 py-1.5 text-xs text-gray-700">
-            <Video className="h-3.5 w-3.5 text-green-600" />
+          <button
+            type="button"
+            onClick={() => setLang((prev) => (prev === "en" ? "ta" : "en"))}
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full border border-white/20 bg-white/5 px-3 text-xs font-semibold text-cream hover:bg-white/15"
+            aria-label="Toggle English or Tamil"
+          >
+            <Languages className="h-3.5 w-3.5 text-gold-light" />
+            {lang === "en" ? "தமிழ்" : "English"}
+          </button>
+
+          <div className="flex min-h-[38px] items-center gap-1.5 rounded-full border border-white/20 bg-white/5 px-3 text-xs text-cream">
+            <Video className="h-3.5 w-3.5 text-gold-light" />
             <select
               aria-label="Select preferred camera"
               value={selectedDeviceId}
               onChange={(e) => setSelectedDeviceId(e.target.value)}
-              className="max-w-[170px] bg-transparent focus:outline-none"
+              className="max-w-[140px] bg-transparent text-cream focus:outline-none"
             >
               {devices.length === 0 ? (
-                <option value="">Default Camera</option>
+                <option value="" className="text-ink">
+                  Default Camera
+                </option>
               ) : (
                 devices.map((cam) => (
-                  <option key={cam.deviceId} value={cam.deviceId}>
+                  <option
+                    key={cam.deviceId}
+                    value={cam.deviceId}
+                    className="text-ink"
+                  >
                     {cam.label}
                   </option>
                 ))
@@ -444,49 +630,91 @@ export default function KioskPage() {
           <button
             type="button"
             onClick={() => setAutoScan((prev) => !prev)}
-            className={`rounded-lg px-3 py-1.5 text-xs font-medium ${
+            className={`min-h-[38px] rounded-full px-3.5 text-xs font-semibold transition ${
               autoScan
-                ? "bg-green-600 text-white"
-                : "border border-gray-200 text-gray-700"
+                ? "bg-gold text-forest-deep"
+                : "border border-white/20 bg-white/5 text-cream"
             }`}
           >
-            {autoScan ? "Auto-Scan On" : "Auto-Scan Off"}
+            {autoScan ? t.autoOn : t.autoOff}
           </button>
         </div>
       </div>
 
-      {(!isOnline || offlineCount > 0) && (
-        <div className="flex items-center justify-between gap-2 border-l-2 border-green-600 pl-3 text-xs text-gray-700">
-          <span className="inline-flex items-center gap-1.5">
-            <WifiOff className="h-3.5 w-3.5 text-green-700" />
+      {/* Offline / Queue / Failed Sync Notices */}
+      {(!isOnline || offlineCount > 0 || failedCount > 0) && (
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-gold/30 bg-gold/10 px-3.5 py-2 text-xs text-gold-light">
+          <span className="inline-flex items-center gap-2">
+            <WifiOff className="h-3.5 w-3.5" />
             {!isOnline
               ? `Offline · ${offlineCount} queued (auto-syncs online)`
-              : `${offlineCount} queued to sync`}
+              : offlineCount > 0
+              ? `${offlineCount} queued to sync`
+              : `${failedCount} failed sync item${failedCount === 1 ? "" : "s"}`}
           </span>
-          {isOnline && kioskSession && offlineCount > 0 && (
-            <button
-              type="button"
-              onClick={async () => {
-                const res = await syncOfflineKioskQueue(
-                  kioskSession.device_token
-                );
-                setOfflineCount(res.remaining);
-              }}
-              className="font-medium text-green-700 hover:underline"
-            >
-              Sync now
-            </button>
-          )}
+          <div className="flex items-center gap-3">
+            {isOnline && kioskSession && offlineCount > 0 && (
+              <button
+                type="button"
+                onClick={async () => {
+                  const res = await syncOfflineKioskQueue(
+                    kioskSession.device_token
+                  );
+                  setOfflineCount(res.remaining);
+                  setFailedCount(res.failed);
+                }}
+                className="font-semibold underline"
+              >
+                Sync now
+              </button>
+            )}
+            {failedCount > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  clearFailedOfflineQueue();
+                  setFailedCount(0);
+                }}
+                className="text-cream/80 underline"
+              >
+                Clear failed
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {lowLight && cameraReady && (
+        <div className="mt-3 flex items-center gap-2 rounded-xl border border-gold/30 bg-white/5 px-3.5 py-2 text-xs text-gold-light">
+          <SunMedium className="h-4 w-4 shrink-0" />
+          <span>{t.lowLight}</span>
         </div>
       )}
 
       {error && (
-        <p className="border-l-2 border-red-600 pl-3 text-xs text-red-700">
-          {error}
-        </p>
+        <div
+          role="alert"
+          className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-danger/40 bg-danger/15 px-3.5 py-2 text-xs text-red-100"
+        >
+          <span className="flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            {error}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setInitAttempt((n) => n + 1);
+              setCameraRetryTick((n) => n + 1);
+            }}
+            className="rounded-full border border-white/25 bg-white/10 px-3 py-1 text-[11px] font-semibold text-white hover:bg-white/20"
+          >
+            Retry
+          </button>
+        </div>
       )}
 
-      <div className="relative aspect-[4/3] overflow-hidden rounded-xl bg-gray-950">
+      {/* Camera Viewport */}
+      <div className="relative mt-4 aspect-[4/3] overflow-hidden rounded-[20px] border border-white/15 bg-black">
         <video
           ref={videoRef}
           playsInline
@@ -494,8 +722,15 @@ export default function KioskPage() {
           className="h-full w-full scale-x-[-1] object-cover"
         />
 
+        {/* Organic Sage/Gold Biometric Frame */}
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-          <div className="h-56 w-44 rounded-3xl border-2 border-green-500/70 sm:h-64 sm:w-52" />
+          <div
+            className={`h-60 w-48 rounded-[48%] border-2 transition-colors duration-300 sm:h-72 sm:w-56 ${
+              scanning
+                ? "border-gold-light shadow-[0_0_32px_rgba(232,194,106,0.35)]"
+                : "border-sage/80"
+            }`}
+          />
         </div>
 
         {successTick && (
@@ -505,33 +740,34 @@ export default function KioskPage() {
           />
         )}
 
-        <div className="absolute left-3 top-3 flex items-center gap-2 rounded-full bg-black/60 px-3 py-1 text-xs text-white">
+        <div className="absolute left-3 top-3 flex items-center gap-2 rounded-full bg-forest-deep/80 px-3 py-1 text-xs font-medium text-cream backdrop-blur-sm">
           {!modelsReady ? (
             <>
-              <Loader2 className="h-3 w-3 animate-spin text-green-400" />
-              <span>Loading models...</span>
+              <Loader2 className="h-3 w-3 animate-spin text-gold-light" />
+              <span>Loading offline AI models...</span>
             </>
           ) : !cameraReady ? (
             <span>Starting camera...</span>
           ) : (
             <>
-              <span className="h-2 w-2 rounded-full bg-green-400" />
+              <span className="h-2 w-2 rounded-full bg-gold-light" />
               <span>Ready · {faceEnrolledCount} profiles</span>
             </>
           )}
         </div>
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-200 pb-4">
+      {/* Footer Controls */}
+      <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
         <button
           type="button"
           onClick={() => void refreshLocation()}
-          className="inline-flex items-center gap-1.5 text-xs text-gray-600 hover:text-green-700"
+          className="inline-flex items-center gap-1.5 text-xs text-cream/80 hover:text-gold-light"
         >
-          <MapPin className="h-3.5 w-3.5 text-green-600" />
+          <MapPin className="h-3.5 w-3.5 text-gold-light" />
           <span>{locationStatus}</span>
           {location && (
-            <span className="text-gray-400">(±{location.accuracy}m)</span>
+            <span className="text-cream/50">(±{location.accuracy}m)</span>
           )}
         </button>
 
@@ -539,26 +775,26 @@ export default function KioskPage() {
           type="button"
           disabled={!cameraReady || !modelsReady || scanning}
           onClick={() => void runScan()}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-green-600 px-4 py-2 text-sm font-medium text-white hover:bg-green-700 disabled:opacity-50"
+          className="inline-flex min-h-[44px] items-center gap-2 rounded-full bg-gold px-5 py-2 text-sm font-semibold text-forest-deep transition hover:bg-gold-light disabled:opacity-50"
         >
           <ScanFace className="h-4 w-4" />
-          {scanning ? "Verifying..." : "Scan Now"}
+          {scanning ? t.verifying : t.scanNow}
         </button>
       </div>
 
       {statusMsg && (
         <div
-          className={`border-l-2 pl-3 text-sm ${
+          className={`mt-4 rounded-xl border px-4 py-3 text-sm ${
             statusMsg.kind === "success"
-              ? "border-green-600 text-gray-900"
+              ? "border-gold/40 bg-gold/15 text-white"
               : statusMsg.kind === "error"
-              ? "border-red-600 text-red-700"
-              : "border-gray-300 text-gray-700"
+              ? "border-danger/40 bg-danger/15 text-red-100"
+              : "border-white/15 bg-white/5 text-cream"
           }`}
         >
           <p className="font-semibold">{statusMsg.title}</p>
           {statusMsg.subtitle && (
-            <p className="text-xs text-gray-500">{statusMsg.subtitle}</p>
+            <p className="mt-0.5 text-xs text-cream/75">{statusMsg.subtitle}</p>
           )}
         </div>
       )}

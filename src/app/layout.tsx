@@ -1,12 +1,86 @@
 import type { Metadata, Viewport } from "next";
+import { Fraunces, Work_Sans } from "next/font/google";
 import { Navbar } from "@/components/Navbar";
 import { AuthProvider } from "@/context/AuthContext";
+import { SITE_DESCRIPTION, SITE_NAME, SITE_URL } from "@/lib/siteConfig";
 import "./globals.css";
 
+const fraunces = Fraunces({
+  subsets: ["latin"],
+  weight: ["400", "500", "600", "700"],
+  variable: "--font-fraunces",
+  display: "swap",
+});
+
+const workSans = Work_Sans({
+  subsets: ["latin"],
+  weight: ["300", "400", "500", "600", "700"],
+  variable: "--font-work-sans",
+  display: "swap",
+});
+
+const googleVerification =
+  process.env.GOOGLE_SITE_VERIFICATION?.trim() ||
+  process.env.NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION?.trim() ||
+  "r3nxzxUKBmSzXDiQdqUzGav1dXxj-SE8rmA3Zi1haOM";
+
+const jsonLd = {
+  "@context": "https://schema.org",
+  "@type": "WebApplication",
+  name: SITE_NAME,
+  url: SITE_URL,
+  description: SITE_DESCRIPTION,
+  applicationCategory: "BusinessApplication",
+  operatingSystem: "Web, Android, iOS",
+  publisher: {
+    "@type": "Organization",
+    name: "Laymen Agro Ventures Pvt. Ltd.",
+    url: "https://vilfresh.in",
+  },
+};
+
 export const metadata: Metadata = {
-  title: "VilFresh Attendance | Face Recognition & Online Logbook",
-  description:
-    "Unified VilFresh Attendance App for Owner, Administrators, Employees, and Hub Face Kiosks.",
+  metadataBase: new URL(SITE_URL),
+  title: {
+    default: "VilFresh Attendance | Employee Face Kiosk & Online Logbook",
+    template: "%s | VilFresh Attendance",
+  },
+  description: SITE_DESCRIPTION,
+  applicationName: SITE_NAME,
+  keywords: [
+    "VilFresh Attendance",
+    "VilFresh",
+    "Laymen Agro Ventures",
+    "VilFresh employee login",
+    "VilFresh kiosk",
+    "VillagePreneur attendance",
+  ],
+  alternates: {
+    canonical: "/",
+  },
+  robots: {
+    index: true,
+    follow: true,
+    googleBot: {
+      index: true,
+      follow: true,
+    },
+  },
+  openGraph: {
+    type: "website",
+    url: SITE_URL,
+    siteName: SITE_NAME,
+    title: "VilFresh Attendance | Employee Face Kiosk & Online Logbook",
+    description: SITE_DESCRIPTION,
+    images: [{ url: "/vilfresh-logo.png", alt: "VilFresh Attendance" }],
+  },
+  twitter: {
+    card: "summary",
+    title: SITE_NAME,
+    description: SITE_DESCRIPTION,
+    images: ["/vilfresh-logo.png"],
+  },
+  ...(googleVerification ? { verification: { google: googleVerification } } : {}),
   manifest: "/manifest.webmanifest",
   appleWebApp: {
     capable: true,
@@ -16,7 +90,7 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  themeColor: "#15803d",
+  themeColor: "#1f3320",
 };
 
 export default function RootLayout({
@@ -25,11 +99,17 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en">
-      <body className="min-h-screen antialiased">
+    <html lang="en" className={`${fraunces.variable} ${workSans.variable}`}>
+      <body className="min-h-screen bg-cream text-ink antialiased">
+        <script
+          type="application/ld+json"
+          dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
+        />
         <AuthProvider>
           <Navbar />
-          <main className="mx-auto max-w-5xl px-4 py-8">{children}</main>
+          <main className="mx-auto max-w-6xl px-4 pb-24 pt-6 sm:px-6 sm:pb-12 sm:pt-8">
+            {children}
+          </main>
         </AuthProvider>
       </body>
     </html>

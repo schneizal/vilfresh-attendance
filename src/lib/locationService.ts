@@ -1,3 +1,5 @@
+import { getSupabaseClient } from "@/lib/supabase";
+
 export interface GeoLocationData {
   latitude: number;
   longitude: number;
@@ -10,46 +12,39 @@ export function buildGoogleMapsUrl(lat: number, lng: number): string {
   return `https://www.google.com/maps?q=${lat.toFixed(6)},${lng.toFixed(6)}`;
 }
 
-async function reverseGeocode(lat: number, lng: number): Promise<string | null> {
+async function reverseGeocode(
+  lat: number,
+  lng: number,
+  kioskToken?: string | null
+): Promise<string | null> {
   try {
-    const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), 3500);
-    const res = await fetch(
-      `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lng}&zoom=16`,
-      {
-        headers: { Accept: "application/json" },
-        signal: controller.signal,
+    const headers: Record<string, string> = {};
+    const supabase = getSupabaseClient();
+    if (supabase) {
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+      if (session?.access_token) {
+        headers.Authorization = `Bearer ${session.access_token}`;
       }
+    }
+    if (kioskToken) {
+      headers["x-kiosk-token"] = kioskToken;
+    }
+    if (!headers.Authorization && !headers["x-kiosk-token"]) {
+      return null;
+    }
+
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 4000);
+    const res = await fetch(
+      `/api/geocode/reverse?lat=${encodeURIComponent(lat)}&lng=${encodeURIComponent(lng)}`,
+      { headers, signal: controller.signal }
     );
     window.clearTimeout(timer);
     if (!res.ok) return null;
-    const data = (await res.json()) as {
-      display_name?: string;
-      address?: {
-        suburb?: string;
-        neighbourhood?: string;
-        road?: string;
-        city?: string;
-        town?: string;
-        village?: string;
-        state?: string;
-      };
-    };
-
-    const addr = data.address;
-    if (addr) {
-      const parts = [
-        addr.road || addr.neighbourhood || addr.suburb,
-        addr.city || addr.town || addr.village,
-        addr.state,
-      ].filter(Boolean);
-      if (parts.length > 0) return parts.join(", ");
-    }
-
-    if (data.display_name) {
-      return data.display_name.split(",").slice(0, 3).join(",").trim();
-    }
-    return null;
+    const data = (await res.json()) as { label?: string | null };
+    return data.label || null;
   } catch {
     return null;
   }
@@ -57,6 +52,8 @@ async function reverseGeocode(lat: number, lng: number): Promise<string | null> 
 
 export function captureCurrentLocation(options?: {
   freshOnly?: boolean;
+  kioskToken?: string | null;
+  maxAccuracyMeters?: number;
 }): Promise<GeoLocationData> {
   return new Promise((resolve, reject) => {
     if (typeof navigator === "undefined" || !navigator.geolocation) {
@@ -69,8 +66,25 @@ export function captureCurrentLocation(options?: {
         const latitude = pos.coords.latitude;
         const longitude = pos.coords.longitude;
         const accuracy = Math.round(pos.coords.accuracy);
+
+        if (
+          options?.maxAccuracyMeters &&
+          accuracy > options.maxAccuracyMeters
+        ) {
+          reject(
+            new Error(
+              `GPS signal is too weak (±${accuracy}m). Move near a window or outdoors and retry.`
+            )
+          );
+          return;
+        }
+
         const fallbackLabel = `${latitude.toFixed(5)}, ${longitude.toFixed(5)}`;
-        const resolved = await reverseGeocode(latitude, longitude);
+        const resolved = await reverseGeocode(
+          latitude,
+          longitude,
+          options?.kioskToken
+        );
         resolve({
           latitude,
           longitude,

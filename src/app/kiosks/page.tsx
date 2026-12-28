@@ -102,91 +102,105 @@ export default function KiosksManagementPage() {
   }
 
   return (
-    <div className="animate-vf-in space-y-8">
+    <div className="animate-vf-in space-y-6">
       <div>
-        <h1 className="text-xl font-bold text-gray-900">Kiosks</h1>
-        <p className="text-sm text-gray-500">
-          Pair and monitor hub kiosk devices.
+        <p className="vf-eyebrow">Hub Devices</p>
+        <h1 className="font-display mt-1 text-3xl font-medium tracking-tight text-ink">
+          Kiosks
+        </h1>
+        <p className="mt-0.5 text-sm text-ink-muted">
+          Pair and monitor dedicated hub face-recognition kiosks.
         </p>
       </div>
 
       {error && (
-        <p className="border-l-2 border-red-600 pl-3 text-xs text-red-700">
+        <p
+          role="alert"
+          className="rounded-xl border border-danger/25 bg-red-50/80 px-4 py-2.5 text-xs font-medium text-danger"
+        >
           {error}
         </p>
       )}
 
-      <div className="grid gap-10 lg:grid-cols-2">
-        <form onSubmit={handleGenerate} className="space-y-4">
-          <h2 className="text-sm font-semibold text-gray-900">
+      <div className="grid gap-6 lg:grid-cols-2">
+        <form onSubmit={handleGenerate} className="vf-card space-y-4 p-6">
+          <h2 className="font-display text-xl font-medium text-ink">
             Generate Pairing PIN
           </h2>
 
           <div>
-            <label className="mb-1 block text-xs font-medium text-gray-700">
+            <label
+              htmlFor="kiosk-hub-name"
+              className="mb-1 block text-xs font-semibold text-ink-soft"
+            >
               Hub / Gate Name
             </label>
             <input
+              id="kiosk-hub-name"
               required
               value={hubName}
               onChange={(e) => setHubName(e.target.value)}
-              className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-green-600 focus:outline-none"
+              className="vf-input"
             />
           </div>
 
           <div>
-            <label className="mb-1 block text-xs font-medium text-gray-700">
-              Exit PIN
+            <label
+              htmlFor="kiosk-exit-pin"
+              className="mb-1 block text-xs font-semibold text-ink-soft"
+            >
+              Exit PIN (4–8 digits)
             </label>
             <input
+              id="kiosk-exit-pin"
               required
               inputMode="numeric"
               minLength={4}
               maxLength={8}
               value={exitPin}
               onChange={(e) => setExitPin(e.target.value.replace(/\D/g, ""))}
-              className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-green-600 focus:outline-none"
+              className="vf-input"
             />
           </div>
 
           <button
             type="submit"
             disabled={generating}
-            className="w-full rounded-lg bg-green-600 py-2.5 text-sm font-medium text-white hover:bg-green-700 disabled:opacity-50"
+            className="vf-btn-primary w-full"
           >
             {generating ? "Generating..." : "Generate 6-Digit PIN"}
           </button>
 
           {latestPin && (
-            <div className="border-t border-gray-200 pt-4 text-center">
-              <p className="text-xs text-gray-500">
+            <div className="rounded-2xl bg-forest-deep p-5 text-center text-cream">
+              <p className="text-xs text-cream/70">
                 Pairing PIN for {latestPin.hub_name} (valid 10 mins)
               </p>
-              <p className="mt-1 font-mono text-4xl font-bold tracking-[0.28em] text-green-700">
+              <p className="mt-1 font-mono text-4xl font-bold tracking-[0.28em] text-gold-light">
                 {latestPin.code}
               </p>
             </div>
           )}
         </form>
 
-        <div className="space-y-3 border-t border-gray-200 pt-6 lg:border-l lg:border-t-0 lg:pl-8 lg:pt-0">
-          <h2 className="text-sm font-semibold text-gray-900">
+        <div className="vf-card space-y-3 p-6">
+          <h2 className="font-display text-xl font-medium text-ink">
             Active PINs ({activeCodes.length})
           </h2>
           {activeCodes.length === 0 ? (
-            <p className="py-4 text-xs text-gray-400">No active PINs.</p>
+            <p className="py-4 text-xs text-ink-muted">No active PINs.</p>
           ) : (
-            <ul className="divide-y divide-gray-100">
+            <ul className="divide-y divide-line">
               {activeCodes.map((c) => (
                 <li
                   key={c.id}
                   className="flex items-center justify-between py-3"
                 >
                   <div>
-                    <p className="text-sm font-medium text-gray-900">
+                    <p className="text-sm font-semibold text-ink">
                       {c.hub_name}
                     </p>
-                    <p className="text-xs text-gray-400">
+                    <p className="text-xs text-ink-muted">
                       Expires{" "}
                       {new Date(c.expires_at).toLocaleTimeString([], {
                         hour: "2-digit",
@@ -194,7 +208,7 @@ export default function KiosksManagementPage() {
                       })}
                     </p>
                   </div>
-                  <span className="font-mono text-lg font-bold tracking-widest text-green-700">
+                  <span className="font-mono text-lg font-bold tracking-widest text-forest">
                     {c.code}
                   </span>
                 </li>
@@ -205,17 +219,17 @@ export default function KiosksManagementPage() {
       </div>
 
       {/* Paired Devices */}
-      <div className="space-y-3 border-t border-gray-200 pt-6">
-        <h2 className="text-sm font-semibold text-gray-900">
+      <div className="vf-card space-y-3 p-6">
+        <h2 className="font-display text-xl font-medium text-ink">
           Paired Devices ({devices.length})
         </h2>
 
         {fetching ? (
           <ListSkeleton rows={2} />
         ) : devices.length === 0 ? (
-          <p className="text-xs text-gray-400">No kiosk devices paired yet.</p>
+          <p className="text-xs text-ink-muted">No kiosk devices paired yet.</p>
         ) : (
-          <ul className="divide-y divide-gray-100">
+          <ul className="divide-y divide-line">
             {devices.map((dev) => {
               const lastSeenMs = dev.last_seen_at
                 ? new Date(dev.last_seen_at).getTime()
@@ -232,24 +246,24 @@ export default function KiosksManagementPage() {
                 >
                   <div>
                     <div className="flex flex-wrap items-center gap-2">
-                      <p className="text-sm font-medium text-gray-900">
+                      <p className="text-sm font-semibold text-ink">
                         {dev.hub_name}
                       </p>
                       {!dev.is_active ? (
-                        <span className="text-xs text-red-600">· Revoked</span>
+                        <span className="text-xs font-medium text-danger">· Revoked</span>
                       ) : isOnline ? (
-                        <span className="inline-flex items-center gap-1 text-xs font-medium text-green-700">
-                          <span className="h-2 w-2 rounded-full bg-green-600" />
+                        <span className="inline-flex items-center gap-1 text-xs font-semibold text-forest">
+                          <span className="h-2 w-2 rounded-full bg-forest" />
                           Online
                         </span>
                       ) : (
-                        <span className="inline-flex items-center gap-1 text-xs text-gray-500">
-                          <span className="h-2 w-2 rounded-full bg-gray-300" />
+                        <span className="inline-flex items-center gap-1 text-xs text-ink-muted">
+                          <span className="h-2 w-2 rounded-full bg-ink-muted/40" />
                           Offline
                         </span>
                       )}
                     </div>
-                    <p className="text-xs text-gray-400">
+                    <p className="text-xs text-ink-muted">
                       Paired {new Date(dev.paired_at).toLocaleString()}
                       {dev.last_seen_at
                         ? ` · Last seen ${new Date(dev.last_seen_at).toLocaleString()}`
@@ -261,7 +275,7 @@ export default function KiosksManagementPage() {
                     <button
                       type="button"
                       onClick={() => setRevokeTarget(dev)}
-                      className="text-xs font-medium text-red-600 hover:underline"
+                      className="text-xs font-semibold text-danger hover:underline"
                     >
                       Revoke
                     </button>

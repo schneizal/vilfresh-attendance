@@ -52,6 +52,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   );
   const [authError, setAuthError] = useState<string | null>(null);
   const reqIdRef = useRef(0);
+  const initializedRef = useRef(false);
 
   const setKioskSession = useCallback((session: KioskSession | null) => {
     setKioskSessionState(session);
@@ -69,7 +70,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const refreshAuth = useCallback(async (incomingSession?: Session | null) => {
     const reqId = ++reqIdRef.current;
-    setLoading(true);
+    // Only show full-page loader during initial bootstrap so background JWT refreshes
+    // or tab refocuses never wipe active forms, camera streams, or enrollment progress.
+    if (!initializedRef.current) {
+      setLoading(true);
+    }
     setAuthError(null);
 
     try {
@@ -186,6 +191,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       );
     } finally {
       if (reqId === reqIdRef.current) {
+        initializedRef.current = true;
         setLoading(false);
       }
     }

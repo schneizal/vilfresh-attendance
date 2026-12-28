@@ -29,7 +29,7 @@ export function TableSkeleton({
 
 export function ListSkeleton({ rows = 3 }: { rows?: number }) {
   return (
-    <div className="divide-y divide-gray-100">
+    <div className="divide-y divide-line">
       {Array.from({ length: rows }).map((_, idx) => (
         <div
           key={idx}
@@ -39,7 +39,7 @@ export function ListSkeleton({ rows = 3 }: { rows?: number }) {
             <div className="vf-shimmer h-3.5 w-36 rounded" />
             <div className="vf-shimmer h-2.5 w-48 rounded" />
           </div>
-          <div className="vf-shimmer h-6 w-16 rounded" />
+          <div className="vf-shimmer h-6 w-16 rounded-full" />
         </div>
       ))}
     </div>

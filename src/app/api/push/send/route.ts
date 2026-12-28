@@ -4,10 +4,17 @@ import * as webpush from "web-push";
 
 export const runtime = "nodejs";
 
+const ALLOWED_EVENTS = new Set([
+  "late_alert",
+  "remote_exception",
+  "account_request",
+  "test",
+]);
+
 interface PushRequestBody {
-  eventType: "late_alert" | "remote_exception" | "account_request" | "test";
-  title: string;
-  body: string;
+  eventType?: string;
+  title?: string;
+  body?: string;
   url?: string;
   employeeId?: string | null;
   targetEndpoint?: string | null;
@@ -18,6 +25,15 @@ interface StoredPushSub {
   endpoint: string;
   p256dh: string;
   auth: string;
+}
+
+function sanitizeInternalUrl(raw?: string): string {
+  if (typeof raw !== "string") return "/logbook";
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("/") || trimmed.startsWith("//")) {
+    return "/logbook";
+  }
+  return trimmed.slice(0, 120);
 }
 
 export async function POST(request: Request) {
@@ -42,11 +58,25 @@ export async function POST(request: Request) {
       );
     }
 
+    let payload: PushRequestBody;
+    try {
+      payload = (await request.json()) as PushRequestBody;
+    } catch {
+      return NextResponse.json(
+        { ok: false, error: "Invalid JSON payload." },
+        { status: 400 }
+      );
+    }
+
+    if (!payload.eventType || !ALLOWED_EVENTS.has(payload.eventType)) {
+      return NextResponse.json(
+        { ok: false, error: "Invalid eventType." },
+        { status: 400 }
+      );
+    }
+
     webpush.setVapidDetails(subject, publicKey, privateKey);
 
-    const payload = (await request.json()) as PushRequestBody;
-
-    // Require either a valid authenticated user JWT OR an active paired kiosk token
     const authHeader = request.headers.get("authorization") || "";
     const bearerToken = authHeader.startsWith("Bearer ")
       ? authHeader.slice(7).trim()
@@ -65,7 +95,7 @@ export async function POST(request: Request) {
       const { data: userData } = await supabase.auth.getUser(bearerToken);
       if (userData?.user) authorized = true;
     }
-    if (!authorized && kioskToken) {
+    if (!authorized && kioskToken && payload.eventType === "late_alert") {
       const { data: kioskCheck } = await supabase.rpc("verify_kiosk_token", {
         p_token: kioskToken,
       });
@@ -104,10 +134,18 @@ export async function POST(request: Request) {
     let failed = 0;
     const expiredIds: string[] = [];
 
+    const safeTitle = String(payload.title || "VilFresh Attendance")
+      .trim()
+      .slice(0, 100);
+    const safeBody = String(payload.body || "New attendance notification")
+      .trim()
+      .slice(0, 300);
+    const safeUrl = sanitizeInternalUrl(payload.url);
+
     const notificationJson = JSON.stringify({
-      title: payload.title || "VilFresh Attendance",
-      body: payload.body || "New attendance notification",
-      url: payload.url || "/logbook",
+      title: safeTitle,
+      body: safeBody,
+      url: safeUrl,
       tag: `vilfresh-${payload.eventType}`,
     });
 

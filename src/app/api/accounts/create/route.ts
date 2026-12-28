@@ -62,16 +62,25 @@ export async function POST(request: Request) {
       );
     }
 
-    const body = (await request.json()) as CreateAccountBody;
+    let body: CreateAccountBody;
+    try {
+      body = (await request.json()) as CreateAccountBody;
+    } catch {
+      return NextResponse.json(
+        { ok: false, error: "Invalid JSON payload." },
+        { status: 400 }
+      );
+    }
+
     const fullName = (body.full_name || "").trim();
     const email = (body.email || "").trim().toLowerCase();
     const password = (body.password || "").trim();
     const role: "admin" | "employee" =
       body.role === "admin" ? "admin" : "employee";
 
-    if (!fullName || !email) {
+    if (!fullName || !email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       return NextResponse.json(
-        { ok: false, error: "Full name and email are required." },
+        { ok: false, error: "Full name and a valid email are required." },
         { status: 400 }
       );
     }

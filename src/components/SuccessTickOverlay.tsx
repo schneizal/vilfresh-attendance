@@ -17,10 +17,10 @@ export function SuccessTickOverlay({
     <div
       role="status"
       aria-live="polite"
-      className="animate-vf-in absolute inset-0 z-20 flex flex-col items-center justify-center bg-white/90 px-4 text-center backdrop-blur-[2px]"
+      className="animate-vf-in absolute inset-0 z-20 flex flex-col items-center justify-center bg-cream/92 px-4 text-center backdrop-blur-[3px]"
     >
       <div
-        className={`animate-vf-pop flex items-center justify-center rounded-full bg-green-600 text-white shadow-sm ${
+        className={`animate-vf-pop flex items-center justify-center rounded-full bg-forest text-gold-light shadow-lg ${
           compact ? "h-14 w-14" : "h-20 w-20"
         }`}
       >
@@ -29,15 +29,15 @@ export function SuccessTickOverlay({
         />
       </div>
       <p
-        className={`mt-3 font-bold text-gray-900 ${
-          compact ? "text-sm" : "text-xl"
+        className={`font-display mt-3 font-medium text-forest ${
+          compact ? "text-base" : "text-2xl"
         }`}
       >
         {title}
       </p>
       {subtitle && (
         <p
-          className={`mt-1 max-w-xs text-gray-600 ${
+          className={`mt-1 max-w-xs text-ink-soft ${
             compact ? "text-[11px]" : "text-sm"
           }`}
         >
@@ -48,16 +48,50 @@ export function SuccessTickOverlay({
   );
 }
 
+// Shared singleton AudioContext avoids the ~6-context browser limit leak on busy kiosks
+let sharedAudioCtx: AudioContext | null = null;
+
+function getSharedAudioContext(): AudioContext | null {
+  if (typeof window === "undefined") return null;
+  const AudioCtx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext: typeof AudioContext })
+      .webkitAudioContext;
+  if (!AudioCtx) return null;
+  if (!sharedAudioCtx || sharedAudioCtx.state === "closed") {
+    sharedAudioCtx = new AudioCtx();
+  }
+  if (sharedAudioCtx.state === "suspended") {
+    void sharedAudioCtx.resume().catch(() => {});
+  }
+  return sharedAudioCtx;
+}
+
+export function playChimeTone(freq = 660, duration = 0.18) {
+  try {
+    const ctx = getSharedAudioContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(freq, now);
+    gain.gain.setValueAtTime(0.08, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + duration);
+  } catch {
+    // Ignore audio restrictions
+  }
+}
+
 export function playSuccessChime() {
   try {
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext: typeof AudioContext })
-        .webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
+    const ctx = getSharedAudioContext();
+    if (!ctx) return;
     const now = ctx.currentTime;
-
     const osc1 = ctx.createOscillator();
     const gain1 = ctx.createGain();
     osc1.type = "sine";

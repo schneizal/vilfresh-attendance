@@ -2,17 +2,20 @@
 
 import type { Employee, RecognitionResult } from "@/types/attendance";
 
-const DEFAULT_MODEL_URL =
-  process.env.NEXT_PUBLIC_FACE_MODEL_URL ||
-  "https://cdn.jsdelivr.net/npm/@vladmandic/face-api/model";
+// Self-hosted in public/models/ so kiosks work 100% offline in rural hubs
+const DEFAULT_MODEL_URL = process.env.NEXT_PUBLIC_FACE_MODEL_URL || "/models";
 
 // Lower Euclidean distance = closer match. 0.48 is a reliable production balance.
 export const MATCH_DISTANCE_THRESHOLD = 0.48;
+// Require the best match to beat the runner-up employee by at least this margin
+export const AMBIGUITY_MARGIN = 0.055;
 
 type FaceApiModule = typeof import("@vladmandic/face-api");
 
 let faceApiPromise: Promise<FaceApiModule> | null = null;
+let modelsLoadPromise: Promise<void> | null = null;
 let modelsLoaded = false;
+let modelsWarmedUp = false;
 
 async function getFaceApi(): Promise<FaceApiModule> {
   if (!faceApiPromise) {
@@ -23,13 +26,54 @@ async function getFaceApi(): Promise<FaceApiModule> {
 
 export async function loadFaceModels(): Promise<void> {
   if (modelsLoaded) return;
-  const faceapi = await getFaceApi();
-  await Promise.all([
-    faceapi.nets.tinyFaceDetector.loadFromUri(DEFAULT_MODEL_URL),
-    faceapi.nets.faceLandmark68Net.loadFromUri(DEFAULT_MODEL_URL),
-    faceapi.nets.faceRecognitionNet.loadFromUri(DEFAULT_MODEL_URL),
-  ]);
-  modelsLoaded = true;
+  if (modelsLoadPromise) {
+    await modelsLoadPromise;
+    return;
+  }
+
+  modelsLoadPromise = (async () => {
+    try {
+      const faceapi = await getFaceApi();
+      await Promise.all([
+        faceapi.nets.tinyFaceDetector.loadFromUri(DEFAULT_MODEL_URL),
+        faceapi.nets.faceLandmark68Net.loadFromUri(DEFAULT_MODEL_URL),
+        faceapi.nets.faceRecognitionNet.loadFromUri(DEFAULT_MODEL_URL),
+      ]);
+      modelsLoaded = true;
+    } catch (err) {
+      modelsLoadPromise = null;
+      modelsLoaded = false;
+      throw err;
+    }
+  })();
+
+  await modelsLoadPromise;
+}
+
+/**
+ * Runs a single lightweight dummy detection so TensorFlow.js compiles WebGL
+ * shaders at startup instead of stalling on the first employee scan.
+ */
+export async function warmupFaceModels(): Promise<void> {
+  await loadFaceModels();
+  if (modelsWarmedUp || typeof document === "undefined") return;
+  try {
+    const faceapi = await getFaceApi();
+    const canvas = document.createElement("canvas");
+    canvas.width = 128;
+    canvas.height = 96;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.fillStyle = "#808080";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    await faceapi.detectSingleFace(
+      canvas,
+      new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.5 })
+    );
+    modelsWarmedUp = true;
+  } catch {
+    // Non-fatal warmup failure
+  }
 }
 
 export type HeadPoseDirection = "center" | "left" | "right" | "up" | "down";
@@ -64,20 +108,59 @@ function computeEyeAspectRatio(
   return vertical / horizontal;
 }
 
+/**
+ * Lightweight 32x24 brightness sampler (0-255 luma) for early-morning low-light warnings.
+ */
+export function estimateVideoBrightness(video: HTMLVideoElement): number {
+  if (typeof document === "undefined" || video.readyState < 2) return 128;
+  try {
+    const canvas = document.createElement("canvas");
+    canvas.width = 32;
+    canvas.height = 24;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return 128;
+    ctx.drawImage(video, 0, 0, 32, 24);
+    const { data } = ctx.getImageData(0, 0, 32, 24);
+    let sum = 0;
+    const pixels = data.length / 4;
+    for (let i = 0; i < data.length; i += 4) {
+      sum += 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+    }
+    return Math.round(sum / Math.max(1, pixels));
+  } catch {
+    return 128;
+  }
+}
+
 export async function detectSingleFaceDescriptor(
-  video: HTMLVideoElement
+  video: HTMLVideoElement,
+  timeoutMs = 4000
 ): Promise<DetectedFaceSample | null> {
   if (video.readyState < 2 || video.videoWidth === 0) return null;
   await loadFaceModels();
   const faceapi = await getFaceApi();
 
-  const detection = await faceapi
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const detectionPromise = faceapi
     .detectSingleFace(
       video,
       new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.5 })
     )
     .withFaceLandmarks()
     .withFaceDescriptor();
+
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error("FACE_DETECT_TIMEOUT"));
+    }, timeoutMs);
+  });
+
+  let detection;
+  try {
+    detection = await Promise.race([detectionPromise, timeoutPromise]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 
   if (!detection) return null;
 
@@ -100,7 +183,6 @@ export async function detectSingleFaceDescriptor(
 
   const faceSizeRatio = width / Math.max(1, video.videoWidth);
 
-  // Average Eye Aspect Ratio across left (36..41) and right (42..47) eyes
   const leftEar = computeEyeAspectRatio(pts, 36);
   const rightEar = computeEyeAspectRatio(pts, 42);
   const eyeAspectRatio = (leftEar + rightEar) / 2;
@@ -128,8 +210,9 @@ export async function detectSingleFaceDescriptor(
 }
 
 /**
- * Basic anti-spoofing liveness check across 2 frames (~450ms apart):
- * Detects natural eye blink OR subtle 3D head/face motion that static photos lack.
+ * Hardened 2-frame liveness check (~420ms apart):
+ * Requires a natural eye blink OR genuine 3D yaw/pitch head movement.
+ * Removes the trivially spoofable 2D box-translation tremor shortcut.
  */
 export function checkBasicLiveness(
   frame1: DetectedFaceSample,
@@ -138,27 +221,169 @@ export function checkBasicLiveness(
   const earDelta = Math.abs(frame1.eyeAspectRatio - frame2.eyeAspectRatio);
   const yawDelta = Math.abs(frame1.yawRatio - frame2.yawRatio);
   const pitchDelta = Math.abs(frame1.pitchRatio - frame2.pitchRatio);
-  const boxMove =
-    Math.hypot(frame1.box.x - frame2.box.x, frame1.box.y - frame2.box.y) /
-    Math.max(1, frame1.box.width);
 
-  // Ensure it's the same person in both frames (prevents swapping faces mid-check)
   const selfDistance = euclideanDistance(frame1.descriptor, frame2.descriptor);
   if (selfDistance > 0.42) {
-    return { live: false, reason: "Face changed during verification. Hold steady and retry." };
+    return {
+      live: false,
+      reason: "Face changed during verification. Hold steady and retry.",
+    };
   }
 
-  // Pass if natural blink, slight head turn/nod, or natural micro-movement detected
-  const blinked = earDelta > 0.025 || frame1.eyeAspectRatio < 0.22 || frame2.eyeAspectRatio < 0.22;
-  const microMoved = yawDelta > 0.012 || pitchDelta > 0.012 || boxMove > 0.015;
+  const blinked =
+    earDelta > 0.03 ||
+    frame1.eyeAspectRatio < 0.21 ||
+    frame2.eyeAspectRatio < 0.21;
+  const headTurned = yawDelta > 0.024 || pitchDelta > 0.024;
 
-  if (blinked || microMoved) {
+  if (blinked || headTurned) {
     return { live: true };
   }
 
   return {
     live: false,
-    reason: "Liveness check: please blink or slightly move your head (static photos are blocked).",
+    reason:
+      "Liveness check: please blink or slightly turn your head (static photos are blocked).",
+  };
+}
+
+/**
+ * Multi-frame liveness check across 2–4 rapid frames:
+ * Requires a natural eye blink OR genuine 3D yaw/pitch head movement.
+ * No 2D box-translation shortcut is allowed so sliding static photos stay blocked.
+ */
+export function checkLivenessSequence(frames: DetectedFaceSample[]): {
+  live: boolean;
+  bestSample?: DetectedFaceSample;
+  reason?: string;
+} {
+  if (frames.length < 2) {
+    return {
+      live: false,
+      reason: "Keep your face visible inside the frame.",
+    };
+  }
+
+  const anchor = frames[0];
+  let minEar = Infinity;
+  let maxEar = -Infinity;
+  let minYaw = Infinity;
+  let maxYaw = -Infinity;
+  let minPitch = Infinity;
+  let maxPitch = -Infinity;
+
+  for (const frame of frames) {
+    if (euclideanDistance(anchor.descriptor, frame.descriptor) > 0.44) {
+      return {
+        live: false,
+        reason: "Face changed during verification. Hold steady and retry.",
+      };
+    }
+    if (frame.eyeAspectRatio < minEar) minEar = frame.eyeAspectRatio;
+    if (frame.eyeAspectRatio > maxEar) maxEar = frame.eyeAspectRatio;
+    if (frame.yawRatio < minYaw) minYaw = frame.yawRatio;
+    if (frame.yawRatio > maxYaw) maxYaw = frame.yawRatio;
+    if (frame.pitchRatio < minPitch) minPitch = frame.pitchRatio;
+    if (frame.pitchRatio > maxPitch) maxPitch = frame.pitchRatio;
+  }
+
+  const blinked = maxEar - minEar > 0.028 || minEar < 0.21;
+  const headTurned = maxYaw - minYaw > 0.022 || maxPitch - minPitch > 0.022;
+
+  if (blinked || headTurned) {
+    let bestSample = frames[0];
+    let bestScore = Infinity;
+    for (const f of frames) {
+      const score =
+        Math.abs(f.yawRatio - 0.5) +
+        Math.abs(f.pitchRatio - 0.45) +
+        (f.eyeAspectRatio < 0.22 ? 0.15 : 0);
+      if (score < bestScore) {
+        bestScore = score;
+        bestSample = f;
+      }
+    }
+    return { live: true, bestSample };
+  }
+
+  return {
+    live: false,
+    reason:
+      "Liveness check: please blink or slightly turn your head (static photos are blocked).",
+  };
+}
+
+export type FaceBurstResult =
+  | { status: "no_face" }
+  | { status: "lost_face" }
+  | { status: "timeout" }
+  | { status: "liveness_failed"; reason: string }
+  | { status: "verified"; sample: DetectedFaceSample };
+
+/**
+ * Captures up to `maxFrames` spaced by `intervalMs`, exiting early as soon as
+ * natural liveness (blink or 3D head movement) is verified.
+ */
+export async function captureVerifiedFaceBurst(
+  video: HTMLVideoElement,
+  options?: { maxFrames?: number; intervalMs?: number; timeoutMs?: number }
+): Promise<FaceBurstResult> {
+  const maxFrames = options?.maxFrames ?? 4;
+  const intervalMs = options?.intervalMs ?? 220;
+  const timeoutMs = options?.timeoutMs ?? 4000;
+
+  let frame1: DetectedFaceSample | null;
+  try {
+    frame1 = await detectSingleFaceDescriptor(video, timeoutMs);
+  } catch (err) {
+    if (err instanceof Error && err.message === "FACE_DETECT_TIMEOUT") {
+      return { status: "timeout" };
+    }
+    throw err;
+  }
+
+  if (!frame1) {
+    return { status: "no_face" };
+  }
+
+  const frames: DetectedFaceSample[] = [frame1];
+
+  for (let i = 1; i < maxFrames; i++) {
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+    if (video.readyState < 2 || video.videoWidth === 0) {
+      return { status: "lost_face" };
+    }
+
+    let next: DetectedFaceSample | null;
+    try {
+      next = await detectSingleFaceDescriptor(video, timeoutMs);
+    } catch (err) {
+      if (err instanceof Error && err.message === "FACE_DETECT_TIMEOUT") {
+        return { status: "timeout" };
+      }
+      throw err;
+    }
+
+    if (!next) {
+      if (frames.length >= 2) continue;
+      return { status: "lost_face" };
+    }
+
+    frames.push(next);
+    const liveness = checkLivenessSequence(frames);
+    if (liveness.live && liveness.bestSample) {
+      return { status: "verified", sample: liveness.bestSample };
+    }
+    if (liveness.reason?.includes("Face changed")) {
+      return { status: "liveness_failed", reason: liveness.reason };
+    }
+  }
+
+  const finalCheck = checkLivenessSequence(frames);
+  return {
+    status: "liveness_failed",
+    reason:
+      finalCheck.reason || "Please blink or slightly turn your head.",
   };
 }
 
@@ -175,31 +400,68 @@ export function euclideanDistance(a: number[], b: number[]): number {
 export function matchEmployeeFace(
   liveDescriptor: number[],
   employees: Employee[],
-  threshold = MATCH_DISTANCE_THRESHOLD
+  threshold = MATCH_DISTANCE_THRESHOLD,
+  ambiguityMargin = AMBIGUITY_MARGIN
 ): RecognitionResult {
   let bestEmployee: Employee | undefined;
   let bestDistance = Infinity;
+  let secondBestDistance = Infinity;
 
   for (const emp of employees) {
     if (!emp.face_descriptors || emp.face_descriptors.length === 0) continue;
+    let empBest = Infinity;
     for (const stored of emp.face_descriptors) {
       const dist = euclideanDistance(liveDescriptor, stored);
-      if (dist < bestDistance) {
-        bestDistance = dist;
-        bestEmployee = emp;
-      }
+      if (dist < empBest) empBest = dist;
+    }
+    if (empBest < bestDistance) {
+      secondBestDistance = bestDistance;
+      bestDistance = empBest;
+      bestEmployee = emp;
+    } else if (empBest < secondBestDistance) {
+      secondBestDistance = empBest;
     }
   }
 
-  const matched = Boolean(bestEmployee && bestDistance <= threshold);
+  const withinThreshold = Boolean(bestEmployee && bestDistance <= threshold);
+  const ambiguous =
+    withinThreshold &&
+    Number.isFinite(secondBestDistance) &&
+    secondBestDistance - bestDistance < ambiguityMargin;
+  const matched = withinThreshold && !ambiguous;
+
   const confidence = Number.isFinite(bestDistance)
     ? Math.max(0, Math.min(1, 1 - bestDistance))
     : 0;
 
   return {
     matched,
+    ambiguous,
     employee: matched ? bestEmployee : undefined,
     distance: bestDistance,
     confidence,
   };
+}
+
+/**
+ * Checks if newly enrolled descriptors match an already-registered employee.
+ */
+export function findDuplicateEnrolledEmployee(
+  descriptors: number[][],
+  employees: Employee[],
+  excludeEmployeeId?: string,
+  threshold = 0.44
+): Employee | null {
+  for (const sample of descriptors) {
+    for (const emp of employees) {
+      if (excludeEmployeeId && emp.id === excludeEmployeeId) continue;
+      if (!emp.face_descriptors || emp.face_descriptors.length === 0) continue;
+      for (const stored of emp.face_descriptors) {
+        if (euclideanDistance(sample, stored) <= threshold) {
+          return emp;
+        }
+      }
+    }
+  }
+  return null;
 }
