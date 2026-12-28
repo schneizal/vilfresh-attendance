@@ -1039,7 +1039,7 @@ begin
     raise exception 'Invalid or revoked Kiosk device token.';
   end if;
 
-  update public.kiosk_devices set last_seen_at = now() where id = v_device_id;
+  update public.kiosk_devices kd set last_seen_at = now() where kd.id = v_device_id;
 
   return query
   select

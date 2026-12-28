@@ -118,7 +118,8 @@ export default function KioskPage() {
     title: string;
     subtitle: string;
   } | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [initError, setInitError] = useState<string | null>(null);
+  const [cameraError, setCameraError] = useState<string | null>(null);
   const [location, setLocation] = useState<GeoLocationData | null>(null);
   const [locationStatus, setLocationStatus] = useState<string>("Locating...");
 
@@ -172,7 +173,7 @@ export default function KioskPage() {
   const startCamera = useCallback(
     async (deviceId: string, isCancelled: () => boolean) => {
       stopCamera();
-      setError(null);
+      setCameraError(null);
       try {
         const videoConstraints: MediaTrackConstraints = deviceId
           ? {
@@ -217,7 +218,7 @@ export default function KioskPage() {
       } catch (err) {
         if (isCancelled()) return;
         if (err instanceof DOMException && err.name === "AbortError") return;
-        setError(
+        setCameraError(
           err instanceof Error
             ? err.message
             : "Unable to access camera. Check browser permissions."
@@ -291,20 +292,15 @@ export default function KioskPage() {
   useEffect(() => {
     if (authLoading || !isAuthorized) return;
     let active = true;
-    setError(null);
-    (async () => {
+    setInitError(null);
+
+    const loadEmps = async () => {
       try {
-        const loadEmps = kioskSession
-          ? listKioskEmployees(kioskSession.device_token)
-          : listEmployees();
-        const [loadedEmployees] = await Promise.all([
-          loadEmps,
-          loadFaceModels(),
-        ]);
+        const loadedEmployees = kioskSession
+          ? await listKioskEmployees(kioskSession.device_token)
+          : await listEmployees();
         if (!active) return;
         setEmployees(loadedEmployees);
-        setModelsReady(true);
-        void warmupFaceModels();
 
         if (kioskSession && navigator.onLine && getOfflineQueue().length > 0) {
           const syncRes = await syncOfflineKioskQueue(kioskSession.device_token);
@@ -315,11 +311,30 @@ export default function KioskPage() {
         }
       } catch (err) {
         if (!active) return;
-        setError(
-          err instanceof Error ? err.message : "Failed to initialize kiosk."
+        setInitError(
+          err instanceof Error ? err.message : "Failed to load employees."
         );
       }
-    })();
+    };
+
+    const loadModels = async () => {
+      try {
+        await loadFaceModels();
+        if (!active) return;
+        setModelsReady(true);
+        void warmupFaceModels();
+      } catch (err) {
+        if (!active) return;
+        setInitError(
+          err instanceof Error
+            ? err.message
+            : "Failed to load offline AI models."
+        );
+      }
+    };
+
+    void loadModels();
+    void loadEmps();
 
     return () => {
       active = false;
@@ -691,14 +706,14 @@ export default function KioskPage() {
         </div>
       )}
 
-      {error && (
+      {(initError || cameraError) && (
         <div
           role="alert"
           className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-danger/40 bg-danger/15 px-3.5 py-2 text-xs text-red-100"
         >
           <span className="flex items-center gap-2">
             <AlertTriangle className="h-4 w-4 shrink-0" />
-            {error}
+            {[initError, cameraError].filter(Boolean).join(" · ")}
           </span>
           <button
             type="button"
