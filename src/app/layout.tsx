@@ -19,10 +19,17 @@ const workSans = Work_Sans({
   display: "swap",
 });
 
-const googleVerification =
-  process.env.GOOGLE_SITE_VERIFICATION?.trim() ||
-  process.env.NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION?.trim() ||
-  "r3nxzxUKBmSzXDiQdqUzGav1dXxj-SE8rmA3Zi1haOM";
+function normalizeGoogleVerification(raw?: string): string {
+  const trimmed = raw?.trim() ?? "";
+  if (!trimmed) return "r3nxzxUKBmSzXDiQdqUzGav1dXxj-SE8rmA3Zi1haOM";
+  const match = trimmed.match(/content=["']([^"']+)["']/i);
+  return (match?.[1] ?? trimmed).trim();
+}
+
+const googleVerification = normalizeGoogleVerification(
+  process.env.GOOGLE_SITE_VERIFICATION ||
+    process.env.NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION
+);
 
 const jsonLd = {
   "@context": "https://schema.org",
