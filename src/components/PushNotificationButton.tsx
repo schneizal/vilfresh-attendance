@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Bell, BellOff } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import {
@@ -18,43 +18,72 @@ export function PushNotificationButton() {
   const [busy, setBusy] = useState(false);
   const [errorTitle, setErrorTitle] = useState<string | null>(null);
 
+  const enablePushForProfile = useCallback(async () => {
+    if (!profile) return;
+    let empId = profile.employee_id ?? null;
+    if (!empId && profile.role === "employee") {
+      const supabase = getSupabaseClient();
+      if (supabase) {
+        const { data } = await supabase
+          .from("employees")
+          .select("id")
+          .ilike("email", profile.email)
+          .eq("is_active", true)
+          .maybeSingle();
+        empId = (data as { id?: string } | null)?.id ?? null;
+      }
+    }
+
+    await subscribeDeviceToPush({
+      role: profile.role,
+      profileId: profile.id,
+      employeeId: empId,
+    });
+    setEnabled(true);
+  }, [profile]);
+
   useEffect(() => {
     if (!isPushSupported()) return;
     setSupported(true);
-    void getActivePushSubscription().then((sub) => setEnabled(Boolean(sub)));
-  }, [profile]);
+    let active = true;
+    void getActivePushSubscription().then((sub) => {
+      if (!active) return;
+      if (sub) {
+        setEnabled(true);
+        return;
+      }
+      setEnabled(false);
+      // For employees who already granted browser permission, silently re-subscribe and keep it active
+      if (
+        profile?.role === "employee" &&
+        typeof Notification !== "undefined" &&
+        Notification.permission === "granted"
+      ) {
+        void enablePushForProfile().catch(() => {
+          // Non-fatal if silent resubscribe fails
+        });
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [enablePushForProfile, profile]);
 
-  // Only show for signed-in human accounts (hidden in locked Kiosk mode)
   if (!supported || !profile || kioskSession) return null;
+
+  const isStaff = profile.role === "owner" || profile.role === "admin";
+  // Once an employee enables alerts, hide the toggle completely so it stays active
+  if (!isStaff && enabled) return null;
 
   const handleToggle = async () => {
     setBusy(true);
     setErrorTitle(null);
     try {
-      if (enabled) {
+      if (isStaff && enabled) {
         await unsubscribeDeviceFromPush();
         setEnabled(false);
       } else {
-        let empId = profile.employee_id ?? null;
-        if (!empId && profile.role === "employee") {
-          const supabase = getSupabaseClient();
-          if (supabase) {
-            const { data } = await supabase
-              .from("employees")
-              .select("id")
-              .ilike("email", profile.email)
-              .eq("is_active", true)
-              .maybeSingle();
-            empId = (data as { id?: string } | null)?.id ?? null;
-          }
-        }
-
-        await subscribeDeviceToPush({
-          role: profile.role,
-          profileId: profile.id,
-          employeeId: empId,
-        });
-        setEnabled(true);
+        await enablePushForProfile();
       }
     } catch (err) {
       setErrorTitle(
@@ -72,25 +101,42 @@ export function PushNotificationButton() {
       type="button"
       disabled={busy}
       onClick={() => void handleToggle()}
-      className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition disabled:opacity-50 ${
+      className={`inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-moss/30 disabled:opacity-50 ${
         errorTitle
-          ? "border border-red-200 text-red-600"
+          ? "border border-danger/40 bg-red-50 text-danger"
           : enabled
-          ? "bg-green-50 text-green-700 hover:bg-green-100"
-          : "border border-gray-200 text-gray-600 hover:bg-gray-50 hover:text-gray-900"
+          ? "bg-forest/10 text-forest hover:bg-forest/15"
+          : "border border-line bg-white text-ink-soft hover:bg-cream-d hover:text-ink"
       }`}
       title={
         errorTitle ||
-        (enabled ? "Alerts on (click to turn off)" : "Enable push alerts")
+        (isStaff
+          ? enabled
+            ? "Alerts on (click to turn off)"
+            : "Enable push alerts"
+          : "Enable push alerts")
+      }
+      aria-label={
+        isStaff
+          ? enabled
+            ? "Disable push alerts"
+            : "Enable push alerts"
+          : "Enable push alerts"
       }
     >
-      {enabled ? (
-        <Bell className="h-3.5 w-3.5 text-green-600" />
+      {enabled || !isStaff ? (
+        <Bell className="h-3.5 w-3.5 text-moss" />
       ) : (
         <BellOff className="h-3.5 w-3.5" />
       )}
-      <span className="hidden sm:inline">
-        {busy ? "..." : enabled ? "Alerts On" : "Alerts"}
+      <span className="hidden md:inline">
+        {busy
+          ? "..."
+          : isStaff
+          ? enabled
+            ? "Alerts On"
+            : "Alerts"
+          : "Enable Alerts"}
       </span>
     </button>
   );
