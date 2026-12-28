@@ -146,6 +146,8 @@ export async function submitAccountForApproval(input: {
   phone?: string;
   department?: string;
   hub?: string;
+  avatar_path?: string | null;
+  face_descriptors?: number[][] | null;
 }): Promise<UserProfile> {
   const supabase = requireSupabase();
   const { data, error } = await supabase.rpc("submit_account_for_approval", {
@@ -153,6 +155,11 @@ export async function submitAccountForApproval(input: {
     p_phone: input.phone?.trim() || null,
     p_department: input.department?.trim() || null,
     p_hub: input.hub?.trim() || null,
+    p_avatar_path: input.avatar_path || null,
+    p_face_descriptors:
+      input.face_descriptors && input.face_descriptors.length > 0
+        ? input.face_descriptors
+        : null,
   });
   if (error) throw new Error(error.message);
   return data as UserProfile;
@@ -161,13 +168,32 @@ export async function submitAccountForApproval(input: {
 export async function staffReviewAccountRequest(
   profileId: string,
   decision: "approve" | "reject",
-  role: "admin" | "employee" = "employee"
+  role: "admin" | "employee" = "employee",
+  options?: {
+    employee_code?: string;
+    shift_start?: string;
+    shift_end?: string;
+    working_days?: string[];
+    late_alert_exempt?: boolean;
+  }
 ): Promise<UserProfile> {
   const supabase = requireSupabase();
   const { data, error } = await supabase.rpc("staff_review_account_request", {
     p_target_profile_id: profileId,
     p_decision: decision,
     p_role: role,
+    p_employee_code: options?.employee_code?.trim() || null,
+    p_shift_start: options?.shift_start || "06:00:00",
+    p_shift_end: options?.shift_end || "14:00:00",
+    p_working_days: options?.working_days ?? [
+      "Mon",
+      "Tue",
+      "Wed",
+      "Thu",
+      "Fri",
+      "Sat",
+    ],
+    p_late_alert_exempt: Boolean(options?.late_alert_exempt),
   });
   if (error) throw new Error(error.message);
   return data as UserProfile;
@@ -393,6 +419,15 @@ export async function recordAuditEntry(
 // Kiosk 6-Digit Pairing PIN & Device Management
 // ============================================================================
 
+function generateSecureSixDigitPin(): string {
+  if (typeof crypto !== "undefined" && crypto.getRandomValues) {
+    const buf = new Uint32Array(1);
+    crypto.getRandomValues(buf);
+    return String(100000 + (buf[0] % 900000));
+  }
+  return String(Math.floor(100000 + Math.random() * 900000));
+}
+
 export async function generateKioskPairingPin(
   hubName: string,
   exitPin = "1234"
@@ -402,7 +437,7 @@ export async function generateKioskPairingPin(
     data: { user },
   } = await supabase.auth.getUser();
 
-  const pin = String(Math.floor(100000 + Math.random() * 900000));
+  const pin = generateSecureSixDigitPin();
   const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString(); // 10 min
 
   const { data, error } = await supabase
@@ -483,22 +518,38 @@ export async function verifyStoredKioskSession(): Promise<KioskSession | null> {
   const raw = window.localStorage.getItem(KIOSK_SESSION_STORAGE_KEY);
   if (!raw) return null;
 
+  let parsed: KioskSession;
   try {
-    const parsed = JSON.parse(raw) as KioskSession;
+    parsed = JSON.parse(raw) as KioskSession;
+  } catch {
+    window.localStorage.removeItem(KIOSK_SESSION_STORAGE_KEY);
+    return null;
+  }
+
+  // Offline resilience: never unpair a kiosk just because internet dropped
+  if (typeof navigator !== "undefined" && !navigator.onLine) {
+    return parsed;
+  }
+
+  try {
     const supabase = getSupabaseClient();
     if (!supabase) return parsed;
 
     const { data, error } = await supabase.rpc("verify_kiosk_token", {
       p_token: parsed.device_token,
     });
-    if (error || !data || !(data as { valid?: boolean }).valid) {
+    if (error) {
+      // Transient network/server failure — preserve paired session
+      return parsed;
+    }
+    if (data && (data as { valid?: boolean }).valid === false) {
       window.localStorage.removeItem(KIOSK_SESSION_STORAGE_KEY);
       return null;
     }
     return parsed;
   } catch {
-    window.localStorage.removeItem(KIOSK_SESSION_STORAGE_KEY);
-    return null;
+    // Keep paired kiosk active during transient outages
+    return parsed;
   }
 }
 

@@ -2,11 +2,14 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Check, Trash2, X } from "lucide-react";
+import { Check, CheckCircle2, SlidersHorizontal, Trash2, X } from "lucide-react";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { EmployeeAvatar } from "@/components/EmployeeAvatar";
 import { PageLoader } from "@/components/PageLoader";
 import { ListSkeleton, TableSkeleton } from "@/components/Skeleton";
 import { useAuth } from "@/context/AuthContext";
+import { listEmployees } from "@/lib/attendanceService";
+import { deleteStoredAvatar, resolveAvatarUrls } from "@/lib/avatarService";
 import {
   deleteAccountInvite,
   getAppSettings,
@@ -20,6 +23,7 @@ import {
   staffCreateAccount,
   staffReviewAccountRequest,
 } from "@/lib/authService";
+import { findDuplicateEnrolledEmployee } from "@/lib/faceRecognition";
 import { getSupabaseClient } from "@/lib/supabase";
 import type { AccountInvite, AuditLog, UserProfile } from "@/types/auth";
 
@@ -38,6 +42,20 @@ export default function AccountsPage() {
   const [createEmail, setCreateEmail] = useState("");
   const [createPassword, setCreatePassword] = useState("");
   const [createRole, setCreateRole] = useState<"admin" | "employee">("employee");
+  const [accountSearch, setAccountSearch] = useState("");
+  const [avatarUrls, setAvatarUrls] = useState<Record<string, string>>({});
+  const [lightboxReq, setLightboxReq] = useState<UserProfile | null>(null);
+  const [expandedOptionsId, setExpandedOptionsId] = useState<string | null>(
+    null
+  );
+  const [reqCodeMap, setReqCodeMap] = useState<Record<string, string>>({});
+  const [reqShiftStartMap, setReqShiftStartMap] = useState<
+    Record<string, string>
+  >({});
+  const [reqShiftEndMap, setReqShiftEndMap] = useState<Record<string, string>>(
+    {}
+  );
+  const [reqExemptMap, setReqExemptMap] = useState<Record<string, boolean>>({});
   const [busy, setBusy] = useState(false);
   const [reviewingId, setReviewingId] = useState<string | null>(null);
   const [deactivateTarget, setDeactivateTarget] = useState<UserProfile | null>(
@@ -116,10 +134,34 @@ export default function AccountsPage() {
     [profiles]
   );
 
-  const reviewedProfiles = useMemo(
-    () => profiles.filter((u) => u.approval_status !== "pending"),
-    [profiles]
-  );
+  useEffect(() => {
+    const paths = pendingProfiles
+      .map((u) => u.requested_avatar_path)
+      .filter((p): p is string => Boolean(p));
+    if (paths.length === 0) return;
+    let active = true;
+    void resolveAvatarUrls(paths).then((resolved) => {
+      if (active) {
+        setAvatarUrls((prev) => ({ ...prev, ...resolved }));
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [pendingProfiles]);
+
+  const reviewedProfiles = useMemo(() => {
+    const q = accountSearch.trim().toLowerCase();
+    return profiles
+      .filter((u) => u.approval_status !== "pending")
+      .filter(
+        (u) =>
+          !q ||
+          u.full_name.toLowerCase().includes(q) ||
+          u.email.toLowerCase().includes(q) ||
+          u.role.toLowerCase().includes(q)
+      );
+  }, [accountSearch, profiles]);
 
   const handleReview = async (
     target: UserProfile,
@@ -129,12 +171,64 @@ export default function AccountsPage() {
     setReviewingId(target.id);
     setFeedback(null);
     try {
-      await staffReviewAccountRequest(target.id, decision, role);
+      const descriptors = target.requested_face_descriptors;
+      if (
+        decision === "approve" &&
+        Array.isArray(descriptors) &&
+        descriptors.length > 0
+      ) {
+        try {
+          const activeEmps = await listEmployees();
+          const duplicate = findDuplicateEnrolledEmployee(
+            descriptors,
+            activeEmps
+          );
+          if (duplicate) {
+            setFeedback({
+              type: "err",
+              text: `Face match warning: ${target.full_name}'s face closely matches existing employee ${duplicate.full_name} (${duplicate.employee_code}). Please verify before approving.`,
+            });
+            setReviewingId(null);
+            return;
+          }
+        } catch {
+          // Non-fatal if duplicate check fails
+        }
+      }
+
+      const customCode = reqCodeMap[target.id]?.trim();
+      const customStart = reqShiftStartMap[target.id] || "06:00";
+      const customEnd = reqShiftEndMap[target.id] || "14:00";
+      const customExempt = Boolean(reqExemptMap[target.id]);
+
+      await staffReviewAccountRequest(
+        target.id,
+        decision,
+        role,
+        decision === "approve"
+          ? {
+              employee_code: customCode || undefined,
+              shift_start: `${customStart}:00`,
+              shift_end: `${customEnd}:00`,
+              late_alert_exempt: customExempt,
+            }
+          : undefined
+      );
+
+      if (decision === "reject" && target.requested_avatar_path) {
+        await deleteStoredAvatar(target.requested_avatar_path);
+      }
+
+      setExpandedOptionsId((prev) => (prev === target.id ? null : prev));
       setFeedback({
         type: "ok",
         text:
           decision === "approve"
-            ? `Approved ${target.full_name} as ${role}.`
+            ? `Approved ${target.full_name} as ${role}${
+                Array.isArray(descriptors) && descriptors.length > 0
+                  ? " with face profile enrolled"
+                  : ""
+              }.`
             : `Declined ${target.full_name}'s request.`,
       });
       await loadAll();
@@ -279,24 +373,26 @@ export default function AccountsPage() {
   }
 
   return (
-    <div className="animate-vf-in space-y-8">
+    <div className="animate-vf-in space-y-6">
       <div>
-        <h1 className="text-xl font-bold text-gray-900">
+        <p className="vf-eyebrow">Access &amp; Policy</p>
+        <h1 className="font-display mt-1 text-3xl font-medium tracking-tight text-ink">
           Accounts
         </h1>
-        <p className="text-sm text-gray-500">
+        <p className="mt-0.5 text-sm text-ink-muted">
           {isOwner
-            ? "Approvals, roles, and attendance rules."
+            ? "Approvals, roles, late grace policy, and security activity."
             : "Approve requests and create employee accounts."}
         </p>
       </div>
 
       {feedback && (
         <p
-          className={`border-l-2 pl-3 text-xs font-medium ${
+          role={feedback.type === "err" ? "alert" : "status"}
+          className={`rounded-xl border px-4 py-2.5 text-xs font-medium ${
             feedback.type === "ok"
-              ? "border-green-600 text-green-800"
-              : "border-red-600 text-red-700"
+              ? "border-moss/25 bg-white text-forest shadow-sm"
+              : "border-danger/25 bg-red-50/80 text-danger"
           }`}
         >
           {feedback.text}
@@ -304,9 +400,9 @@ export default function AccountsPage() {
       )}
 
       {/* 1. One-Tap Pending Approvals */}
-      <div className="space-y-3 border-t border-gray-200 pt-5">
+      <div className="vf-card space-y-3 p-6">
         <div className="flex items-center justify-between">
-          <h2 className="text-sm font-semibold text-gray-900">
+          <h2 className="font-display text-xl font-medium text-ink">
             Pending Approvals ({pendingProfiles.length})
           </h2>
         </div>
@@ -314,71 +410,182 @@ export default function AccountsPage() {
         {fetching ? (
           <ListSkeleton rows={2} />
         ) : pendingProfiles.length === 0 ? (
-          <p className="text-xs text-gray-400">
+          <p className="text-xs text-ink-muted">
             No pending account requests right now.
           </p>
         ) : (
-          <ul className="divide-y divide-gray-100">
+          <ul className="divide-y divide-line">
             {pendingProfiles.map((req) => {
               const busyRow = reviewingId === req.id;
+              const reqAvatarUrl = req.requested_avatar_path
+                ? avatarUrls[req.requested_avatar_path]
+                : undefined;
+              const faceCount = Array.isArray(req.requested_face_descriptors)
+                ? req.requested_face_descriptors.length
+                : 0;
+              const isExpanded = expandedOptionsId === req.id;
+
               return (
-                <li
-                  key={req.id}
-                  className="flex flex-wrap items-center justify-between gap-3 py-3"
-                >
-                  <div className="min-w-0 border-l-2 border-green-600 pl-3">
-                    <p className="text-sm font-medium text-gray-900">
-                      {req.full_name}
-                    </p>
-                    <p className="text-xs text-gray-500">
-                      {req.email}
-                      {req.requested_phone ? ` · ${req.requested_phone}` : ""}
-                    </p>
-                    {(req.requested_department || req.requested_hub) && (
-                      <p className="text-xs text-gray-400">
-                        {[req.requested_department, req.requested_hub]
-                          .filter(Boolean)
-                          .join(" · ")}
-                      </p>
-                    )}
-                  </div>
+                <li key={req.id} className="space-y-3 py-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex min-w-0 items-center gap-3.5">
+                      <EmployeeAvatar
+                        name={req.full_name}
+                        src={reqAvatarUrl}
+                        size="lg"
+                        ring={Boolean(reqAvatarUrl)}
+                        onClick={
+                          reqAvatarUrl ? () => setLightboxReq(req) : undefined
+                        }
+                      />
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="text-sm font-semibold text-ink">
+                            {req.full_name}
+                          </p>
+                          {faceCount > 0 ? (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-forest/10 px-2 py-0.5 text-[10px] font-semibold text-forest">
+                              <CheckCircle2 className="h-3 w-3 text-moss" />
+                              Face Scan ({faceCount}/4)
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center rounded-full bg-cream px-2 py-0.5 text-[10px] font-medium text-ink-muted">
+                              No Face Scan
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-ink-muted">
+                          {req.email}
+                          {req.requested_phone
+                            ? ` · ${req.requested_phone}`
+                            : ""}
+                        </p>
+                        {(req.requested_department || req.requested_hub) && (
+                          <p className="text-xs text-ink-muted">
+                            {[req.requested_department, req.requested_hub]
+                              .filter(Boolean)
+                              .join(" · ")}
+                          </p>
+                        )}
+                      </div>
+                    </div>
 
-                  <div className="flex flex-wrap items-center gap-2 text-xs">
-                    <button
-                      type="button"
-                      disabled={busyRow}
-                      onClick={() =>
-                        void handleReview(req, "approve", "employee")
-                      }
-                      className="inline-flex items-center gap-1 rounded-lg bg-green-600 px-3 py-1.5 font-medium text-white hover:bg-green-700 disabled:opacity-50"
-                    >
-                      <Check className="h-3.5 w-3.5" />
-                      Approve
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedOptionsId(isExpanded ? null : req.id)
+                        }
+                        className="vf-btn-ghost min-h-[36px] px-3 py-1.5 text-xs text-ink-soft"
+                        title="Set custom employee code or shift before approving"
+                      >
+                        <SlidersHorizontal className="h-3.5 w-3.5" />
+                        Set Code / Shift
+                      </button>
 
-                    {isOwner && (
                       <button
                         type="button"
                         disabled={busyRow}
                         onClick={() =>
-                          void handleReview(req, "approve", "admin")
+                          void handleReview(req, "approve", "employee")
                         }
-                        className="rounded-lg border border-green-600/30 px-2.5 py-1.5 font-medium text-green-700 hover:bg-green-50 disabled:opacity-50"
+                        className="vf-btn-primary min-h-[36px] px-3.5 py-1.5 text-xs"
                       >
-                        Approve as Admin
+                        <Check className="h-3.5 w-3.5" />
+                        Approve
                       </button>
-                    )}
 
-                    <button
-                      type="button"
-                      disabled={busyRow}
-                      onClick={() => void handleReview(req, "reject")}
-                      className="inline-flex items-center gap-1 rounded-lg border border-gray-200 px-2.5 py-1.5 font-medium text-gray-600 hover:text-red-600 disabled:opacity-50"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                      Reject
-                    </button>
+                      {isOwner && (
+                        <button
+                          type="button"
+                          disabled={busyRow}
+                          onClick={() =>
+                            void handleReview(req, "approve", "admin")
+                          }
+                          className="vf-btn-ghost min-h-[36px] px-3 py-1.5 text-xs font-semibold text-forest"
+                        >
+                          Approve as Admin
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        disabled={busyRow}
+                        onClick={() => void handleReview(req, "reject")}
+                        className="vf-btn-ghost min-h-[36px] px-3 py-1.5 text-xs text-ink-soft hover:text-danger"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                        Reject
+                      </button>
+                    </div>
                   </div>
+
+                  {isExpanded && (
+                    <div className="grid gap-2.5 rounded-xl border border-line bg-cream/40 p-3.5 text-xs sm:grid-cols-4">
+                      <div>
+                        <label className="mb-1 block text-[11px] font-semibold text-ink-soft">
+                          Employee Code
+                        </label>
+                        <input
+                          value={reqCodeMap[req.id] ?? ""}
+                          onChange={(e) =>
+                            setReqCodeMap((prev) => ({
+                              ...prev,
+                              [req.id]: e.target.value,
+                            }))
+                          }
+                          placeholder="Auto (VF-XXXX)"
+                          className="vf-input py-1.5 text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-[11px] font-semibold text-ink-soft">
+                          Check-In
+                        </label>
+                        <input
+                          type="time"
+                          value={reqShiftStartMap[req.id] ?? "06:00"}
+                          onChange={(e) =>
+                            setReqShiftStartMap((prev) => ({
+                              ...prev,
+                              [req.id]: e.target.value,
+                            }))
+                          }
+                          className="vf-input py-1.5 text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-[11px] font-semibold text-ink-soft">
+                          Check-Out
+                        </label>
+                        <input
+                          type="time"
+                          value={reqShiftEndMap[req.id] ?? "14:00"}
+                          onChange={(e) =>
+                            setReqShiftEndMap((prev) => ({
+                              ...prev,
+                              [req.id]: e.target.value,
+                            }))
+                          }
+                          className="vf-input py-1.5 text-xs"
+                        />
+                      </div>
+                      <label className="flex cursor-pointer items-center gap-2 self-end pb-2 text-xs text-ink-soft">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(reqExemptMap[req.id])}
+                          onChange={(e) =>
+                            setReqExemptMap((prev) => ({
+                              ...prev,
+                              [req.id]: e.target.checked,
+                            }))
+                          }
+                          className="h-3.5 w-3.5 rounded accent-forest"
+                        />
+                        <span>Flexible timing</span>
+                      </label>
+                    </div>
+                  )}
                 </li>
               );
             })}
@@ -388,12 +595,12 @@ export default function AccountsPage() {
 
       {/* 2. Owner-Only Attendance Policy (Late Grace Window) */}
       {isOwner && (
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-gray-200 pt-5">
+        <div className="vf-card flex flex-wrap items-center justify-between gap-3 p-6">
           <div>
-            <h2 className="text-sm font-semibold text-gray-900">
+            <h2 className="font-display text-xl font-medium text-ink">
               Late Arrival Grace Period
             </h2>
-            <p className="text-xs text-gray-500">
+            <p className="text-xs text-ink-muted">
               Grace window after shift start, or Off to disable late alerts.
             </p>
           </div>
@@ -407,10 +614,10 @@ export default function AccountsPage() {
                   type="button"
                   disabled={savingGrace}
                   onClick={() => void handleUpdateGrace(mins)}
-                  className={`rounded-lg px-3 py-1.5 text-xs font-medium transition disabled:opacity-50 ${
+                  className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition disabled:opacity-50 ${
                     selected
-                      ? "bg-green-600 text-white"
-                      : "border border-gray-200 text-gray-600 hover:bg-gray-50"
+                      ? "bg-forest text-white"
+                      : "bg-cream text-ink-soft hover:bg-cream-d"
                   }`}
                 >
                   {mins === -1 ? "Off" : `${mins} min`}
@@ -424,13 +631,13 @@ export default function AccountsPage() {
       {/* 3. Create Account (Owner & Admin) */}
       <form
         onSubmit={handleCreateAccount}
-        className="space-y-3 border-y border-gray-200 py-5"
+        className="vf-card space-y-4 p-6"
       >
         <div>
-          <h2 className="text-sm font-semibold text-gray-900">
+          <h2 className="font-display text-xl font-medium text-ink">
             Create Account
           </h2>
-          <p className="text-xs text-gray-500">
+          <p className="text-xs text-ink-muted">
             Leave password blank for Google sign-in.
           </p>
         </div>
@@ -441,7 +648,7 @@ export default function AccountsPage() {
             value={createName}
             onChange={(e) => setCreateName(e.target.value)}
             placeholder="Full Name"
-            className="rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-green-600 focus:outline-none"
+            className="vf-input"
           />
           <input
             type="email"
@@ -449,7 +656,7 @@ export default function AccountsPage() {
             value={createEmail}
             onChange={(e) => setCreateEmail(e.target.value)}
             placeholder="email@gmail.com"
-            className="rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-green-600 focus:outline-none"
+            className="vf-input"
           />
           <input
             type="password"
@@ -457,7 +664,7 @@ export default function AccountsPage() {
             value={createPassword}
             onChange={(e) => setCreatePassword(e.target.value)}
             placeholder="Password (optional)"
-            className="rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-green-600 focus:outline-none"
+            className="vf-input"
           />
           {isOwner ? (
             <select
@@ -465,20 +672,20 @@ export default function AccountsPage() {
               onChange={(e) =>
                 setCreateRole(e.target.value as "admin" | "employee")
               }
-              className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm focus:border-green-600 focus:outline-none"
+              className="vf-input"
             >
               <option value="employee">Employee</option>
               <option value="admin">Administrator</option>
             </select>
           ) : (
-            <div className="flex items-center rounded-lg border border-gray-200 px-3 py-2 text-sm text-gray-500">
+            <div className="flex items-center rounded-[10px] border border-line bg-cream px-3 py-2 text-sm text-ink-muted">
               Employee
             </div>
           )}
           <button
             type="submit"
             disabled={busy}
-            className="rounded-lg bg-green-600 px-4 py-2 text-sm font-medium text-white hover:bg-green-700 disabled:opacity-50"
+            className="vf-btn-primary"
           >
             {busy ? "Creating..." : "Create Account"}
           </button>
@@ -486,13 +693,22 @@ export default function AccountsPage() {
       </form>
 
       {/* 3. Active & Reviewed Accounts */}
-      <div className="space-y-3">
-        <h2 className="text-sm font-semibold text-gray-900">
-          Accounts ({reviewedProfiles.length})
-        </h2>
+      <div className="vf-card space-y-4 p-6">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-display text-xl font-medium text-ink">
+            Accounts ({reviewedProfiles.length})
+          </h2>
+          <input
+            aria-label="Search accounts"
+            value={accountSearch}
+            onChange={(e) => setAccountSearch(e.target.value)}
+            placeholder="Search name, email, role..."
+            className="vf-input max-w-[220px] py-1.5 text-xs"
+          />
+        </div>
         <div className="overflow-x-auto">
           <table className="w-full text-left text-sm">
-            <thead className="border-b border-gray-200 text-xs font-medium text-gray-500">
+            <thead className="border-b border-line text-xs font-semibold text-ink-muted">
               <tr>
                 <th className="py-2.5 pr-4">User</th>
                 <th className="py-2.5 pr-4">Role</th>
@@ -500,14 +716,14 @@ export default function AccountsPage() {
                 <th className="py-2.5 text-right">Actions</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-gray-100">
+            <tbody className="divide-y divide-line">
               {fetching ? (
                 <TableSkeleton cols={4} rows={3} />
               ) : reviewedProfiles.length === 0 ? (
                 <tr>
                   <td
                     colSpan={4}
-                    className="py-6 text-center text-xs text-gray-400"
+                    className="py-6 text-center text-xs text-ink-muted"
                   >
                     No accounts yet.
                   </td>
@@ -516,15 +732,15 @@ export default function AccountsPage() {
                 reviewedProfiles.map((user) => (
                   <tr key={user.id}>
                     <td className="py-3 pr-4">
-                      <p className="font-medium text-gray-900">
+                      <p className="font-semibold text-ink">
                         {user.full_name}
                       </p>
-                      <p className="text-xs text-gray-500">{user.email}</p>
+                      <p className="text-xs text-ink-muted">{user.email}</p>
                     </td>
-                    <td className="py-3 pr-4 text-xs font-medium capitalize text-green-700">
+                    <td className="py-3 pr-4 text-xs font-semibold capitalize text-moss">
                       {user.role}
                     </td>
-                    <td className="py-3 pr-4 text-xs text-gray-600">
+                    <td className="py-3 pr-4 text-xs text-ink-soft">
                       {user.approval_status === "rejected"
                         ? "Declined"
                         : user.is_active
@@ -533,14 +749,14 @@ export default function AccountsPage() {
                     </td>
                     <td className="py-3 text-right text-xs">
                       {user.role === "owner" ? (
-                        <span className="text-gray-400">Owner</span>
+                        <span className="text-ink-muted">Owner</span>
                       ) : user.approval_status === "rejected" ? (
                         <button
                           type="button"
                           onClick={() =>
                             void handleReview(user, "approve", "employee")
                           }
-                          className="font-medium text-green-700 hover:underline"
+                          className="font-semibold text-forest hover:underline"
                         >
                           Approve
                         </button>
@@ -549,12 +765,12 @@ export default function AccountsPage() {
                           <button
                             type="button"
                             onClick={() => setReactivateTarget(user)}
-                            className="font-medium text-green-700 hover:underline"
+                            className="font-semibold text-forest hover:underline"
                           >
                             Reactivate
                           </button>
                         ) : (
-                          <span className="text-gray-400">Removed</span>
+                          <span className="text-ink-muted">Removed</span>
                         )
                       ) : isOwner ? (
                         <div className="inline-flex items-center gap-3">
@@ -564,7 +780,7 @@ export default function AccountsPage() {
                               onClick={() =>
                                 void handleRoleToggle(user, "admin")
                               }
-                              className="font-medium text-green-700 hover:underline"
+                              className="font-semibold text-forest hover:underline"
                             >
                               Make Admin
                             </button>
@@ -574,7 +790,7 @@ export default function AccountsPage() {
                               onClick={() =>
                                 void handleRoleToggle(user, "employee")
                               }
-                              className="font-medium text-gray-600 hover:underline"
+                              className="font-medium text-ink-soft hover:underline"
                             >
                               Remove Admin
                             </button>
@@ -582,13 +798,13 @@ export default function AccountsPage() {
                           <button
                             type="button"
                             onClick={() => setDeactivateTarget(user)}
-                            className="font-medium text-red-600 hover:underline"
+                            className="font-semibold text-danger hover:underline"
                           >
                             Remove
                           </button>
                         </div>
                       ) : (
-                        <span className="text-gray-400">—</span>
+                        <span className="text-ink-muted">—</span>
                       )}
                     </td>
                   </tr>
@@ -601,11 +817,11 @@ export default function AccountsPage() {
 
       {/* 4. Pre-Authorized Invites */}
       {invites.filter((i) => !i.accepted_at).length > 0 && (
-        <div className="space-y-2 border-t border-gray-200 pt-6">
-          <h2 className="text-sm font-semibold text-gray-900">
+        <div className="vf-card space-y-2 p-6">
+          <h2 className="font-display text-xl font-medium text-ink">
             Pending Invites
           </h2>
-          <ul className="divide-y divide-gray-100 text-sm">
+          <ul className="divide-y divide-line text-sm">
             {invites
               .filter((i) => !i.accepted_at)
               .map((inv) => (
@@ -614,13 +830,13 @@ export default function AccountsPage() {
                   className="flex items-center justify-between py-2.5"
                 >
                   <div>
-                    <p className="font-medium text-gray-900">
+                    <p className="font-semibold text-ink">
                       {inv.full_name}{" "}
-                      <span className="text-xs capitalize text-green-700">
+                      <span className="text-xs font-medium capitalize text-moss">
                         ({inv.role})
                       </span>
                     </p>
-                    <p className="text-xs text-gray-500">{inv.email}</p>
+                    <p className="text-xs text-ink-muted">{inv.email}</p>
                   </div>
                   <button
                     type="button"
@@ -628,7 +844,7 @@ export default function AccountsPage() {
                       await deleteAccountInvite(inv.id);
                       await loadAll();
                     }}
-                    className="p-1.5 text-gray-400 hover:text-red-600"
+                    className="p-1.5 text-ink-muted hover:text-danger"
                     title="Revoke invite"
                   >
                     <Trash2 className="h-4 w-4" />
@@ -641,29 +857,29 @@ export default function AccountsPage() {
 
       {/* 5. Owner-Only Security Activity Log */}
       {isOwner && (
-        <div className="space-y-2 border-t border-gray-200 pt-6">
-          <h2 className="text-sm font-semibold text-gray-900">
+        <div className="vf-card space-y-2 p-6">
+          <h2 className="font-display text-xl font-medium text-ink">
             Activity Log
           </h2>
           {auditLogs.length === 0 ? (
-            <p className="text-xs text-gray-400">No activity recorded yet.</p>
+            <p className="text-xs text-ink-muted">No activity recorded yet.</p>
           ) : (
-            <ul className="divide-y divide-gray-100 text-xs">
+            <ul className="divide-y divide-line text-xs">
               {auditLogs.map((entry) => (
                 <li
                   key={entry.id}
                   className="flex flex-wrap items-center justify-between gap-2 py-2.5"
                 >
-                  <div className="text-gray-700">
-                    <span className="font-medium text-gray-900">
+                  <div className="text-ink-soft">
+                    <span className="font-semibold text-ink">
                       {entry.action}
                     </span>{" "}
                     · {entry.target_label}{" "}
-                    <span className="text-gray-400">
+                    <span className="text-ink-muted">
                       ({entry.actor_email || "system"})
                     </span>
                   </div>
-                  <span className="text-gray-400">
+                  <span className="text-ink-muted">
                     {new Date(entry.created_at).toLocaleString()}
                   </span>
                 </li>
@@ -702,6 +918,60 @@ export default function AccountsPage() {
         onConfirm={() => void handleConfirmReactivate()}
         onCancel={() => setReactivateTarget(null)}
       />
+
+      {/* Verification Photo Lightbox */}
+      {lightboxReq && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Verification photo for ${lightboxReq.full_name}`}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
+          onClick={() => setLightboxReq(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="animate-vf-pop vf-card w-full max-w-sm space-y-4 p-5"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="vf-eyebrow">Verification Photo</p>
+                <h3 className="font-display text-2xl font-medium text-ink">
+                  {lightboxReq.full_name}
+                </h3>
+                <p className="text-xs text-ink-muted">{lightboxReq.email}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setLightboxReq(null)}
+                className="rounded-full p-1.5 text-ink-muted hover:bg-cream hover:text-ink"
+                aria-label="Close photo"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="overflow-hidden rounded-2xl border border-line bg-cream">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={
+                  lightboxReq.requested_avatar_path
+                    ? avatarUrls[lightboxReq.requested_avatar_path]
+                    : ""
+                }
+                alt={lightboxReq.full_name}
+                className="aspect-square w-full object-cover"
+              />
+            </div>
+            {(lightboxReq.requested_department ||
+              lightboxReq.requested_hub) && (
+              <p className="text-center text-xs text-ink-soft">
+                {[lightboxReq.requested_department, lightboxReq.requested_hub]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </p>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

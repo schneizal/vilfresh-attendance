@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import { EmployeeAvatar } from "@/components/EmployeeAvatar";
 import { PageLoader } from "@/components/PageLoader";
 import { ListSkeleton } from "@/components/Skeleton";
 import { useAuth } from "@/context/AuthContext";
@@ -11,8 +12,10 @@ import {
   listNotifications,
   markNotificationRead,
 } from "@/lib/attendanceService";
+import { resolveSingleAvatarUrl } from "@/lib/avatarService";
 import { sendTestPushToThisDevice } from "@/lib/pushService";
 import { getSupabaseClient } from "@/lib/supabase";
+import { formatIstTime } from "@/lib/timeUtils";
 import type {
   AttendanceLeave,
   AttendanceLog,
@@ -23,11 +26,7 @@ import type {
 } from "@/types/attendance";
 
 function fmtTime(iso?: string | null) {
-  if (!iso) return "—";
-  return new Date(iso).toLocaleTimeString([], {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  return formatIstTime(iso);
 }
 
 export default function MyAttendancePage() {
@@ -41,6 +40,7 @@ export default function MyAttendancePage() {
     []
   );
   const [leaves, setLeaves] = useState<AttendanceLeave[]>([]);
+  const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
   const [fetching, setFetching] = useState(true);
   const [pushFeedback, setPushFeedback] = useState<string | null>(null);
 
@@ -94,6 +94,13 @@ export default function MyAttendancePage() {
       const rec = records[0] ?? null;
       setLateRecord(rec);
       setEmployee(rec?.employee ?? null);
+      if (rec?.employee.photo_url) {
+        void resolveSingleAvatarUrl(rec.employee.photo_url).then((url) =>
+          setAvatarUrl(url)
+        );
+      } else {
+        setAvatarUrl(null);
+      }
       setNotifications(alerts);
       setLeaves(myLeaves);
       setNormalLogs((nRes.data ?? []) as AttendanceLog[]);
@@ -117,20 +124,31 @@ export default function MyAttendancePage() {
   }
 
   return (
-    <div className="animate-vf-in mx-auto max-w-2xl space-y-8">
-      <div>
-        <h1 className="text-xl font-bold text-gray-900">
-          My Attendance
-        </h1>
-        <p className="text-sm text-gray-500">
-          {employee
-            ? `${employee.full_name} (${employee.employee_code})`
-            : profile.full_name}
-        </p>
+    <div className="animate-vf-in mx-auto max-w-2xl space-y-6">
+      <div className="flex items-center gap-4">
+        {employee && (
+          <EmployeeAvatar
+            name={employee.full_name}
+            src={avatarUrl}
+            size="lg"
+            ring={Boolean(avatarUrl)}
+          />
+        )}
+        <div>
+          <p className="vf-eyebrow">Personal History</p>
+          <h1 className="font-display mt-1 text-3xl font-medium tracking-tight text-ink">
+            My Attendance
+          </h1>
+          <p className="mt-0.5 text-sm text-ink-muted">
+            {employee
+              ? `${employee.full_name} (${employee.employee_code})`
+              : profile.full_name}
+          </p>
+        </div>
       </div>
 
       {!fetching && !employee && (
-        <p className="border-l-2 border-green-600 pl-3 text-xs text-gray-600">
+        <p className="rounded-xl border border-moss/25 bg-white px-4 py-3 text-xs text-ink-soft shadow-sm">
           Your employee schedule is not linked yet. Ask an Admin to register you
           with {profile.email}.
         </p>
@@ -138,18 +156,18 @@ export default function MyAttendancePage() {
 
       {/* Personal Schedule & Late Track Record Summary */}
       {employee && lateRecord && (
-        <div className="space-y-4 border-y border-gray-200 py-4">
+        <div className="vf-card space-y-4 p-6">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <div>
-              <p className="text-xs text-gray-500">Shift</p>
-              <p className="text-sm font-semibold text-gray-900">
+              <p className="text-xs text-ink-muted">Shift</p>
+              <p className="text-sm font-semibold text-ink">
                 {employee.shift_start.slice(0, 5)} –{" "}
                 {employee.shift_end.slice(0, 5)} ·{" "}
                 {employee.working_days.join(", ")} (
                 {employee.working_days.length} days/wk)
               </p>
             </div>
-            <span className="text-xs font-medium text-green-700">
+            <span className="rounded-full bg-forest/10 px-2.5 py-0.5 text-xs font-semibold text-forest">
               {employee.late_alert_exempt
                 ? "Flexible timing"
                 : `${lateRecord.punctualityPct}% On-Time`}
@@ -158,22 +176,22 @@ export default function MyAttendancePage() {
 
           <div className="grid grid-cols-3 gap-6 pt-2">
             <div>
-              <p className="text-xs text-gray-500">Check-Ins</p>
-              <p className="mt-0.5 text-2xl font-bold tabular-nums text-gray-900">
+              <p className="text-xs text-ink-muted">Check-Ins</p>
+              <p className="mt-0.5 text-2xl font-bold tabular-nums text-ink">
                 {lateRecord.totalCheckIns}
               </p>
             </div>
             <div>
-              <p className="text-xs text-gray-500">On Time</p>
-              <p className="mt-0.5 text-2xl font-bold tabular-nums text-green-700">
+              <p className="text-xs text-ink-muted">On Time</p>
+              <p className="mt-0.5 text-2xl font-bold tabular-nums text-forest">
                 {lateRecord.onTimeCount}
               </p>
             </div>
             <div>
-              <p className="text-xs text-gray-500">Late</p>
+              <p className="text-xs text-ink-muted">Late</p>
               <p
                 className={`mt-0.5 text-2xl font-bold tabular-nums ${
-                  lateRecord.lateCount > 0 ? "text-red-600" : "text-gray-900"
+                  lateRecord.lateCount > 0 ? "text-danger" : "text-ink"
                 }`}
               >
                 {lateRecord.lateCount}
@@ -184,9 +202,9 @@ export default function MyAttendancePage() {
       )}
 
       {/* Employee's Own Late Notifications */}
-      <div className="space-y-3">
+      <div className="vf-card space-y-3 p-6">
         <div className="flex items-center justify-between gap-2">
-          <h2 className="text-sm font-semibold text-gray-900">
+          <h2 className="font-display text-xl font-medium text-ink">
             Late Alerts ({notifications.filter((n) => !n.is_read).length})
           </h2>
           <button
@@ -202,27 +220,27 @@ export default function MyAttendancePage() {
                 );
               }
             }}
-            className="text-xs font-medium text-green-700 hover:underline"
+            className="text-xs font-semibold text-moss hover:underline"
           >
             Send test push
           </button>
         </div>
 
         {pushFeedback && (
-          <p className="border-l-2 border-green-600 pl-3 text-xs text-green-800">
+          <p className="border-l-2 border-moss pl-3 text-xs font-medium text-forest">
             {pushFeedback}
           </p>
         )}
         {fetching ? (
           <ListSkeleton rows={2} />
         ) : notifications.length === 0 ? (
-          <p className="text-xs text-gray-400">
+          <p className="text-xs text-ink-muted">
             {employee?.late_alert_exempt
               ? "No late alerts — flexible timing enabled."
               : "No late arrival notices — great punctuality!"}
           </p>
         ) : (
-          <ul className="divide-y divide-gray-100">
+          <ul className="divide-y divide-line">
             {notifications.map((n) => (
               <li
                 key={n.id}
@@ -230,17 +248,17 @@ export default function MyAttendancePage() {
               >
                 <div
                   className={`border-l-2 pl-3 ${
-                    n.is_read ? "border-gray-200" : "border-green-600"
+                    n.is_read ? "border-line" : "border-moss"
                   }`}
                 >
                   <p
                     className={`text-sm ${
-                      n.is_read ? "text-gray-600" : "font-medium text-gray-900"
+                      n.is_read ? "text-ink-soft" : "font-medium text-ink"
                     }`}
                   >
                     {n.message}
                   </p>
-                  <p className="text-xs text-gray-400">
+                  <p className="text-xs text-ink-muted">
                     {new Date(n.created_at).toLocaleString()}
                   </p>
                 </div>
@@ -251,7 +269,7 @@ export default function MyAttendancePage() {
                       await markNotificationRead(n.id);
                       await loadPersonalData();
                     }}
-                    className="text-xs font-medium text-green-700 hover:underline"
+                    className="text-xs font-semibold text-moss hover:underline"
                   >
                     Mark read
                   </button>
@@ -263,42 +281,46 @@ export default function MyAttendancePage() {
       </div>
 
       {/* Hub Attendance History */}
-      <div className="space-y-3 border-t border-gray-200 pt-6">
-        <h2 className="text-sm font-semibold text-gray-900">
+      <div className="vf-card space-y-3 p-6">
+        <h2 className="font-display text-xl font-medium text-ink">
           Hub History
         </h2>
         {fetching ? (
           <ListSkeleton rows={3} />
         ) : normalLogs.length === 0 ? (
-          <p className="text-xs text-gray-400">No hub check-ins yet.</p>
+          <p className="text-xs text-ink-muted">No hub check-ins yet.</p>
         ) : (
-          <ul className="divide-y divide-gray-100 text-sm">
+          <ul className="divide-y divide-line text-sm">
             {normalLogs.map((log) => (
               <li
                 key={log.id}
                 className="flex items-center justify-between py-3"
               >
                 <div>
-                  <p className="font-medium text-gray-900">
+                  <p className="font-semibold text-ink">
                     {log.attendance_date}
                   </p>
-                  <p className="text-xs text-gray-500">
+                  <p className="text-xs text-ink-muted">
                     {log.location_label || log.hub_location || "VilFresh Hub"}
                   </p>
                 </div>
                 <div className="text-right text-xs">
-                  <p className="text-gray-800">
+                  <p className="text-ink-soft">
                     {fmtTime(log.check_in_at)} – {fmtTime(log.check_out_at)}
                   </p>
                   <span
                     className={
                       log.status === "late"
-                        ? "font-medium text-red-600"
-                        : "font-medium text-green-700"
+                        ? "font-semibold text-danger"
+                        : log.status === "half_day"
+                        ? "font-semibold text-[#8a6518]"
+                        : "font-semibold text-forest"
                     }
                   >
                     {log.status === "late"
                       ? `Late${log.late_minutes ? ` (+${log.late_minutes}m)` : ""}`
+                      : log.status === "half_day"
+                      ? "Half Day"
                       : "On Time"}
                   </span>
                 </div>
@@ -309,40 +331,40 @@ export default function MyAttendancePage() {
       </div>
 
       {/* Remote Exceptions */}
-      <div className="space-y-3 border-t border-gray-200 pt-6">
-        <h2 className="text-sm font-semibold text-gray-900">
+      <div className="vf-card space-y-3 p-6">
+        <h2 className="font-display text-xl font-medium text-ink">
           Remote Check-Ins
         </h2>
         {fetching ? (
           <ListSkeleton rows={2} />
         ) : exceptionLogs.length === 0 ? (
-          <p className="text-xs text-gray-400">No remote exceptions submitted.</p>
+          <p className="text-xs text-ink-muted">No remote exceptions submitted.</p>
         ) : (
-          <ul className="divide-y divide-gray-100 text-sm">
+          <ul className="divide-y divide-line text-sm">
             {exceptionLogs.map((log) => (
               <li
                 key={log.id}
                 className="flex items-center justify-between py-3"
               >
                 <div>
-                  <p className="font-medium text-gray-900">
+                  <p className="font-semibold text-ink">
                     {log.attendance_date} · {log.reason || "Remote Check-In"}
                   </p>
-                  <p className="text-xs text-gray-500">
+                  <p className="text-xs text-ink-muted">
                     {log.location_label || "GPS Recorded"}
                   </p>
                 </div>
                 <div className="text-right text-xs">
-                  <p className="text-gray-800">
+                  <p className="text-ink-soft">
                     {fmtTime(log.check_in_at)} – {fmtTime(log.check_out_at)}
                   </p>
                   <span
                     className={`capitalize ${
                       log.approval_status === "approved"
-                        ? "font-medium text-green-700"
+                        ? "font-semibold text-forest"
                         : log.approval_status === "rejected"
-                        ? "font-medium text-red-600"
-                        : "text-gray-500"
+                        ? "font-semibold text-danger"
+                        : "text-ink-muted"
                     }`}
                   >
                     {log.approval_status}
@@ -355,28 +377,28 @@ export default function MyAttendancePage() {
       </div>
 
       {leaves.length > 0 && (
-        <div className="space-y-3 border-t border-gray-200 pt-6">
-          <h2 className="text-sm font-semibold text-gray-900">
+        <div className="vf-card space-y-3 p-6">
+          <h2 className="font-display text-xl font-medium text-ink">
             Leaves &amp; Holidays
           </h2>
-          <ul className="divide-y divide-gray-100 text-sm">
+          <ul className="divide-y divide-line text-sm">
             {leaves.map((l) => (
               <li
                 key={l.id}
                 className="flex items-center justify-between py-2.5"
               >
                 <div>
-                  <p className="font-medium text-gray-900">
+                  <p className="font-semibold text-ink">
                     {l.leave_date}{" "}
-                    <span className="text-xs font-medium capitalize text-green-700">
+                    <span className="text-xs font-medium capitalize text-moss">
                       · {l.leave_type.replace("_", " ")}
                     </span>
                   </p>
                   {l.note && (
-                    <p className="text-xs text-gray-500">{l.note}</p>
+                    <p className="text-xs text-ink-muted">{l.note}</p>
                   )}
                 </div>
-                <span className="text-xs text-gray-400">
+                <span className="text-xs text-ink-muted">
                   {l.scope === "company" ? "Company" : "Personal"}
                 </span>
               </li>

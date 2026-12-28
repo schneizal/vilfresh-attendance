@@ -3,6 +3,13 @@ import type { GeoLocationData } from "@/lib/locationService";
 import { dispatchPushAlert } from "@/lib/pushService";
 import { getSupabaseClient, isSupabaseConfigured } from "@/lib/supabase";
 import {
+  computeWorkedHours,
+  formatIstTime,
+  getIstDateString,
+  getScheduledShiftHours,
+  toIstIso,
+} from "@/lib/timeUtils";
+import {
   DEFAULT_WORKING_DAYS,
   type AttendanceActionResult,
   type AttendanceLeave,
@@ -10,6 +17,7 @@ import {
   type AttendanceStatus,
   type Employee,
   type EmployeeLateRecord,
+  type EmployeeProfileHistory,
   type ExceptionApprovalStatus,
   type ExceptionAttendanceLog,
   type LeaveType,
@@ -26,6 +34,7 @@ const LOCAL_NOTIFICATIONS_KEY = "vilfresh_demo_notifications_v1";
 const LOCAL_SEEDED_KEY = "vilfresh_demo_seeded_v1";
 const KIOSK_CACHE_EMPLOYEES_KEY = "vilfresh_kiosk_cached_employees_v1";
 const KIOSK_OFFLINE_QUEUE_KEY = "vilfresh_kiosk_offline_queue_v1";
+const KIOSK_OFFLINE_FAILED_KEY = "vilfresh_kiosk_offline_failed_v1";
 
 export interface OfflineKioskCheckIn {
   id: string;
@@ -35,6 +44,11 @@ export interface OfflineKioskCheckIn {
   confidence: number;
   location?: GeoLocationData | null;
   recorded_at: string;
+}
+
+export interface FailedOfflineCheckIn extends OfflineKioskCheckIn {
+  error: string;
+  failed_at: string;
 }
 
 export function getWeekdayForIsoDate(isoDate: string): Weekday {
@@ -48,9 +62,39 @@ export function getOfflineQueue(): OfflineKioskCheckIn[] {
   return readLocal<OfflineKioskCheckIn>(KIOSK_OFFLINE_QUEUE_KEY);
 }
 
-export function enqueueOfflineCheckIn(item: OfflineKioskCheckIn): void {
+export function getFailedOfflineQueue(): FailedOfflineCheckIn[] {
+  return readLocal<FailedOfflineCheckIn>(KIOSK_OFFLINE_FAILED_KEY);
+}
+
+export function clearFailedOfflineQueue(): void {
+  writeLocal(KIOSK_OFFLINE_FAILED_KEY, []);
+}
+
+export function enqueueOfflineCheckIn(item: OfflineKioskCheckIn): boolean {
   const existing = getOfflineQueue();
+  const itemTs = new Date(item.recorded_at).getTime();
+  // Deduplicate rapid offline scans for the same employee within 5 minutes
+  const duplicate = existing.some(
+    (q) =>
+      q.employee_id === item.employee_id &&
+      Math.abs(itemTs - new Date(q.recorded_at).getTime()) < 5 * 60 * 1000
+  );
+  if (duplicate) return false;
   writeLocal(KIOSK_OFFLINE_QUEUE_KEY, [...existing, item]);
+  return true;
+}
+
+function isLikelyNetworkError(err: unknown): boolean {
+  if (typeof navigator !== "undefined" && !navigator.onLine) return true;
+  if (!(err instanceof Error)) return false;
+  const msg = err.message.toLowerCase();
+  return (
+    err.name === "TypeError" ||
+    msg.includes("failed to fetch") ||
+    msg.includes("networkerror") ||
+    msg.includes("load failed") ||
+    msg.includes("network request failed")
+  );
 }
 
 export async function listKioskEmployees(deviceToken: string): Promise<Employee[]> {
@@ -89,8 +133,8 @@ export async function recordKioskAttendanceViaRpc(
 
   const timestamp = recordedAt || new Date().toISOString();
 
-  if (typeof navigator !== "undefined" && !navigator.onLine) {
-    enqueueOfflineCheckIn({
+  const queueOffline = (): AttendanceActionResult => {
+    const added = enqueueOfflineCheckIn({
       id: crypto.randomUUID(),
       employee_id: employee.id,
       employee_name: employee.full_name,
@@ -100,23 +144,38 @@ export async function recordKioskAttendanceViaRpc(
       recorded_at: timestamp,
     });
     return {
-      action: "check_in",
-      message: `Saved offline for ${employee.full_name} — will auto-sync when online.`,
+      action: added ? "check_in" : "cooldown",
+      message: added
+        ? `Saved offline for ${employee.full_name} — will auto-sync when online.`
+        : `${employee.full_name} already scanned offline recently.`,
     };
+  };
+
+  if (typeof navigator !== "undefined" && !navigator.onLine) {
+    return queueOffline();
   }
 
-  const { data, error } = await supabase.rpc("kiosk_record_attendance", {
-    p_token: deviceToken,
-    p_employee_id: employee.id,
-    p_confidence: Number(confidenceScore.toFixed(3)),
-    p_latitude: location?.latitude ?? null,
-    p_longitude: location?.longitude ?? null,
-    p_accuracy: location?.accuracy ?? null,
-    p_location_label: location?.label ?? null,
-    p_recorded_at: timestamp,
-  });
+  let data: unknown;
+  try {
+    const result = await supabase.rpc("kiosk_record_attendance", {
+      p_token: deviceToken,
+      p_employee_id: employee.id,
+      p_confidence: Number(confidenceScore.toFixed(3)),
+      p_latitude: location?.latitude ?? null,
+      p_longitude: location?.longitude ?? null,
+      p_accuracy: location?.accuracy ?? null,
+      p_location_label: location?.label ?? null,
+      p_recorded_at: timestamp,
+    });
+    if (result.error) throw new Error(result.error.message);
+    data = result.data;
+  } catch (err) {
+    if (isLikelyNetworkError(err)) {
+      return queueOffline();
+    }
+    throw err;
+  }
 
-  if (error) throw new Error(error.message);
   const res = data as {
     action: AttendanceActionResult["action"];
     status?: string;
@@ -143,18 +202,21 @@ export async function recordKioskAttendanceViaRpc(
 
 export async function syncOfflineKioskQueue(
   deviceToken: string
-): Promise<{ synced: number; remaining: number }> {
+): Promise<{ synced: number; remaining: number; failed: number }> {
   const queue = getOfflineQueue();
-  if (queue.length === 0) return { synced: 0, remaining: 0 };
+  if (queue.length === 0) {
+    return { synced: 0, remaining: 0, failed: getFailedOfflineQueue().length };
+  }
 
   let synced = 0;
   const remaining: OfflineKioskCheckIn[] = [];
+  const deadLetter = getFailedOfflineQueue();
 
   for (const item of queue) {
     try {
       const supabase = getSupabaseClient();
       if (!supabase) throw new Error("No client");
-      const { error } = await supabase.rpc("kiosk_record_attendance", {
+      const { data, error } = await supabase.rpc("kiosk_record_attendance", {
         p_token: deviceToken,
         p_employee_id: item.employee_id,
         p_confidence: Number(item.confidence.toFixed(3)),
@@ -164,15 +226,49 @@ export async function syncOfflineKioskQueue(
         p_location_label: item.location?.label ?? null,
         p_recorded_at: item.recorded_at,
       });
-      if (error) throw error;
+      if (error) {
+        const msg = error.message || "Sync rejected";
+        if (
+          msg.toLowerCase().includes("sync window") ||
+          msg.toLowerCase().includes("not found")
+        ) {
+          deadLetter.push({
+            ...item,
+            error: msg,
+            failed_at: new Date().toISOString(),
+          });
+          continue;
+        }
+        throw error;
+      }
       synced += 1;
-    } catch {
-      remaining.push(item);
+      const res = data as { action?: string; status?: string; message?: string } | null;
+      if (res?.action === "check_in" && res?.status === "late" && typeof window !== "undefined") {
+        void dispatchPushAlert({
+          eventType: "late_alert",
+          title: `Late Arrival (Synced) · ${item.employee_name}`,
+          body: res.message || `${item.employee_name} checked in late offline.`,
+          url: "/logbook",
+          employeeId: item.employee_id,
+          kioskToken: deviceToken,
+        });
+      }
+    } catch (err) {
+      if (isLikelyNetworkError(err)) {
+        remaining.push(item);
+      } else {
+        deadLetter.push({
+          ...item,
+          error: err instanceof Error ? err.message : "Sync failed",
+          failed_at: new Date().toISOString(),
+        });
+      }
     }
   }
 
   writeLocal(KIOSK_OFFLINE_QUEUE_KEY, remaining);
-  return { synced, remaining: remaining.length };
+  writeLocal(KIOSK_OFFLINE_FAILED_KEY, deadLetter.slice(-50));
+  return { synced, remaining: remaining.length, failed: deadLetter.length };
 }
 
 export async function listAttendanceRange(
@@ -181,17 +277,29 @@ export async function listAttendanceRange(
 ): Promise<AttendanceLog[]> {
   const supabase = getSupabaseClient();
   if (!supabase) return [];
-  const { data, error } = await supabase
-    .from("attendance_logs")
-    .select(
-      "*, employee:employees(employee_code, full_name, department, hub_location)"
-    )
-    .gte("attendance_date", startDate)
-    .lte("attendance_date", endDate)
-    .order("attendance_date", { ascending: false })
-    .order("check_in_at", { ascending: false });
-  if (error) throw new Error(error.message);
-  return (data ?? []) as AttendanceLog[];
+  const pageSize = 1000;
+  let from = 0;
+  const all: AttendanceLog[] = [];
+
+  while (from < 50000) {
+    const { data, error } = await supabase
+      .from("attendance_logs")
+      .select(
+        "*, employee:employees(employee_code, full_name, department, hub_location)"
+      )
+      .gte("attendance_date", startDate)
+      .lte("attendance_date", endDate)
+      .order("attendance_date", { ascending: false })
+      .order("check_in_at", { ascending: false })
+      .range(from, from + pageSize - 1);
+    if (error) throw new Error(error.message);
+    const batch = (data ?? []) as AttendanceLog[];
+    all.push(...batch);
+    if (batch.length < pageSize) break;
+    from += pageSize;
+  }
+
+  return all;
 }
 
 // Minimum time (ms) between check-in and check-out to prevent accidental double-scans
@@ -211,11 +319,7 @@ export async function fetchLateGraceMinutes(): Promise<number> {
 }
 
 function getTodayDateString(): string {
-  const now = new Date();
-  const year = now.getFullYear();
-  const month = String(now.getMonth() + 1).padStart(2, "0");
-  const day = String(now.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
+  return getIstDateString();
 }
 
 function makeTodayIso(hours: number, minutes: number): string {
@@ -438,6 +542,7 @@ export async function createEmployee(input: {
   shift_end: string;
   working_days: Weekday[];
   late_alert_exempt?: boolean;
+  photo_url?: string | null;
   face_descriptors: number[][];
 }): Promise<Employee> {
   const workingDays =
@@ -458,6 +563,7 @@ export async function createEmployee(input: {
         shift_end: input.shift_end,
         working_days: workingDays,
         late_alert_exempt: lateAlertExempt,
+        photo_url: input.photo_url ?? null,
         face_descriptors: input.face_descriptors,
         is_active: true,
       })
@@ -550,6 +656,7 @@ export async function updateEmployeeProfile(
     shift_end?: string;
     working_days?: Weekday[];
     late_alert_exempt?: boolean;
+    photo_url?: string | null;
     face_descriptors?: number[][];
   }
 ): Promise<Employee> {
@@ -575,6 +682,9 @@ export async function updateEmployeeProfile(
   }
   if (input.late_alert_exempt !== undefined) {
     payload.late_alert_exempt = Boolean(input.late_alert_exempt);
+  }
+  if (input.photo_url !== undefined) {
+    payload.photo_url = input.photo_url;
   }
   if (input.face_descriptors !== undefined) {
     payload.face_descriptors = input.face_descriptors;
@@ -633,6 +743,12 @@ export async function updateEmployeeProfile(
 export async function deactivateEmployee(id: string): Promise<void> {
   const supabase = getSupabaseClient();
   if (supabase) {
+    const { error: rpcError } = await supabase.rpc(
+      "staff_deactivate_employee",
+      { p_employee_id: id }
+    );
+    if (!rpcError) return;
+    // Fallback if migration has not yet been applied
     const { error } = await supabase
       .from("employees")
       .update({ is_active: false, face_descriptors: [] })
@@ -736,10 +852,16 @@ export async function listNotifications(
 export async function markNotificationRead(id: string): Promise<void> {
   const supabase = getSupabaseClient();
   if (supabase) {
-    await supabase
-      .from("notification_logs")
-      .update({ is_read: true })
-      .eq("id", id);
+    const { error: rpcError } = await supabase.rpc(
+      "mark_my_notification_read",
+      { p_id: id }
+    );
+    if (rpcError) {
+      await supabase
+        .from("notification_logs")
+        .update({ is_read: true })
+        .eq("id", id);
+    }
     return;
   }
   const items = readLocal<NotificationLog>(LOCAL_NOTIFICATIONS_KEY).map((n) =>
@@ -777,14 +899,63 @@ export async function listEmployeeLateRecords(
   onlyEmployeeId?: string
 ): Promise<EmployeeLateRecord[]> {
   const supabase = getSupabaseClient();
-  let employees: Employee[] = [];
-  let normalLogs: Pick<AttendanceLog, "employee_id" | "status" | "late_minutes">[] = [];
-  let exceptionLogs: Pick<
-    ExceptionAttendanceLog,
-    "employee_id" | "status" | "late_minutes"
-  >[] = [];
-
   if (supabase) {
+    const { data: rpcData, error: rpcError } = await supabase.rpc(
+      "get_employee_late_records",
+      { p_only_employee_id: onlyEmployeeId ?? null }
+    );
+    if (!rpcError && Array.isArray(rpcData)) {
+      return (rpcData as Array<{
+        id: string;
+        employee_code: string;
+        full_name: string;
+        email?: string | null;
+        phone?: string | null;
+        department: string;
+        hub_location: string;
+        shift_start: string;
+        shift_end: string;
+        working_days: Weekday[];
+        late_alert_exempt: boolean;
+        photo_url?: string | null;
+        is_active: boolean;
+        created_at: string;
+        has_face_scan: boolean;
+        face_sample_count: number;
+        total_check_ins: number;
+        on_time_count: number;
+        late_count: number;
+        total_late_minutes: number;
+        punctuality_pct: number;
+      }>).map((row) => ({
+        employee: normalizeEmployee({
+          id: row.id,
+          employee_code: row.employee_code,
+          full_name: row.full_name,
+          email: row.email,
+          phone: row.phone,
+          department: row.department,
+          hub_location: row.hub_location,
+          shift_start: row.shift_start,
+          shift_end: row.shift_end,
+          working_days: row.working_days,
+          late_alert_exempt: row.late_alert_exempt,
+          photo_url: row.photo_url ?? null,
+          face_descriptors: [],
+          has_face_scan: Boolean(row.has_face_scan),
+          face_sample_count: Number(row.face_sample_count ?? 0),
+          is_active: row.is_active,
+          created_at: row.created_at,
+        }),
+        totalCheckIns: Number(row.total_check_ins ?? 0),
+        onTimeCount: Number(row.on_time_count ?? 0),
+        lateCount: Number(row.late_count ?? 0),
+        totalLateMinutes: Number(row.total_late_minutes ?? 0),
+        punctualityPct: Number(row.punctuality_pct ?? 100),
+      }));
+    }
+
+    // Fallback query (approved exceptions only, excludes face_descriptors if not needed)
     let empQuery = supabase
       .from("employees")
       .select("*")
@@ -799,7 +970,8 @@ export async function listEmployeeLateRecords(
       .select("employee_id, status, late_minutes");
     let eQuery = supabase
       .from("exception_attendance_logs")
-      .select("employee_id, status, late_minutes");
+      .select("employee_id, status, late_minutes")
+      .eq("approval_status", "approved");
 
     if (onlyEmployeeId) {
       nQuery = nQuery.eq("employee_id", onlyEmployeeId);
@@ -808,17 +980,48 @@ export async function listEmployeeLateRecords(
 
     const [empRes, nRes, eRes] = await Promise.all([empQuery, nQuery, eQuery]);
     if (empRes.error) throw new Error(empRes.error.message);
-    employees = ((empRes.data ?? []) as Employee[]).map(normalizeEmployee);
-    normalLogs = (nRes.data ?? []) as typeof normalLogs;
-    exceptionLogs = (eRes.data ?? []) as typeof exceptionLogs;
-  } else {
-    employees = (await listEmployees()).filter(
-      (e) => !onlyEmployeeId || e.id === onlyEmployeeId
-    );
-    normalLogs = readLocal<AttendanceLog>(LOCAL_LOGS_KEY);
-    exceptionLogs = readLocal<ExceptionAttendanceLog>(LOCAL_EXCEPTION_LOGS_KEY);
+    const employees = ((empRes.data ?? []) as Employee[]).map((emp) => ({
+      ...normalizeEmployee(emp),
+      has_face_scan: Boolean(emp.face_descriptors && emp.face_descriptors.length > 0),
+      face_sample_count: emp.face_descriptors?.length ?? 0,
+    }));
+    const combined = [
+      ...((nRes.data ?? []) as Array<{ employee_id: string; status: string; late_minutes?: number }>),
+      ...((eRes.data ?? []) as Array<{ employee_id: string; status: string; late_minutes?: number }>),
+    ];
+
+    return employees.map((emp) => {
+      const empLogs = combined.filter((l) => l.employee_id === emp.id);
+      const totalCheckIns = empLogs.length;
+      const lateLogs = empLogs.filter((l) => l.status === "late");
+      const lateCount = lateLogs.length;
+      const onTimeCount = totalCheckIns - lateCount;
+      const totalLateMinutes = lateLogs.reduce(
+        (sum, l) => sum + (l.late_minutes ?? 0),
+        0
+      );
+      const punctualityPct =
+        totalCheckIns === 0
+          ? 100
+          : Math.round((onTimeCount / totalCheckIns) * 100);
+      return {
+        employee: emp,
+        totalCheckIns,
+        onTimeCount,
+        lateCount,
+        totalLateMinutes,
+        punctualityPct,
+      };
+    });
   }
 
+  const employees = (await listEmployees()).filter(
+    (e) => !onlyEmployeeId || e.id === onlyEmployeeId
+  );
+  const normalLogs = readLocal<AttendanceLog>(LOCAL_LOGS_KEY);
+  const exceptionLogs = readLocal<ExceptionAttendanceLog>(
+    LOCAL_EXCEPTION_LOGS_KEY
+  ).filter((l) => l.approval_status === "approved");
   const allCombined = [...normalLogs, ...exceptionLogs];
 
   return employees.map((emp) => {
@@ -835,7 +1038,11 @@ export async function listEmployeeLateRecords(
       totalCheckIns === 0 ? 100 : Math.round((onTimeCount / totalCheckIns) * 100);
 
     return {
-      employee: emp,
+      employee: {
+        ...emp,
+        has_face_scan: Boolean(emp.face_descriptors && emp.face_descriptors.length > 0),
+        face_sample_count: emp.face_descriptors?.length ?? 0,
+      },
       totalCheckIns,
       onTimeCount,
       lateCount,
@@ -858,7 +1065,7 @@ export async function listAttendanceLogs(
     const { data, error } = await supabase
       .from("attendance_logs")
       .select(
-        "*, employee:employees(employee_code, full_name, department, hub_location)"
+        "*, employee:employees(employee_code, full_name, department, hub_location, photo_url)"
       )
       .eq("attendance_date", targetDate)
       .order("check_in_at", { ascending: false });
@@ -882,6 +1089,7 @@ export async function listAttendanceLogs(
               full_name: emp.full_name,
               department: emp.department,
               hub_location: emp.hub_location,
+              photo_url: emp.photo_url ?? null,
             }
           : undefined,
       };
@@ -1075,7 +1283,7 @@ export async function listExceptionLogs(
     const { data, error } = await supabase
       .from("exception_attendance_logs")
       .select(
-        "*, employee:employees(employee_code, full_name, department, hub_location)"
+        "*, employee:employees(employee_code, full_name, department, hub_location, photo_url)"
       )
       .eq("attendance_date", targetDate)
       .order("check_in_at", { ascending: false });
@@ -1098,6 +1306,7 @@ export async function listExceptionLogs(
               full_name: emp.full_name,
               department: emp.department,
               hub_location: emp.hub_location,
+              photo_url: emp.photo_url ?? null,
             }
           : undefined,
       };
@@ -1116,6 +1325,56 @@ export async function recordRemoteExceptionAttendance(
   const supabase = getSupabaseClient();
 
   if (supabase) {
+    // Prefer server-enforced RPC (prevents client clock spoofing & self-approval)
+    const { data: rpcData, error: rpcError } = await supabase.rpc(
+      "submit_remote_attendance",
+      {
+        p_confidence: Number(confidenceScore.toFixed(3)),
+        p_latitude: location.latitude,
+        p_longitude: location.longitude,
+        p_accuracy: location.accuracy,
+        p_location_label: location.label,
+        p_reason: cleanReason,
+      }
+    );
+
+    if (!rpcError && rpcData) {
+      const res = rpcData as {
+        action: AttendanceActionResult["action"];
+        status?: string;
+        late_minutes?: number;
+        message: string;
+      };
+      if (res.action === "check_in" && typeof window !== "undefined") {
+        if (res.status === "late") {
+          void dispatchPushAlert({
+            eventType: "late_alert",
+            title: `Late Remote Check-In · ${employee.full_name}`,
+            body: res.message,
+            url: "/logbook",
+            employeeId: employee.id,
+          });
+        } else {
+          void dispatchPushAlert({
+            eventType: "remote_exception",
+            title: `Remote Check-In · ${employee.full_name}`,
+            body: `${employee.full_name} (${employee.employee_code}) submitted a remote check-in at ${location.label}. Reason: ${cleanReason}`,
+            url: "/logbook",
+            employeeId: employee.id,
+          });
+        }
+      }
+      return { action: res.action, message: res.message };
+    }
+
+    if (
+      rpcError &&
+      !rpcError.message.toLowerCase().includes("submit_remote_attendance") &&
+      !rpcError.message.toLowerCase().includes("could not find the function")
+    ) {
+      throw new Error(rpcError.message);
+    }
+
     const { data: existing, error: fetchError } = await supabase
       .from("exception_attendance_logs")
       .select("*")
@@ -1296,39 +1555,47 @@ export async function updateExceptionApproval(
 // Manual Attendance Entry / Correction (with Audit Trail)
 // ============================================================================
 
-function toIstIso(dateStr: string, timeHHMM: string): string {
-  const clean = timeHHMM.trim().slice(0, 5);
-  return new Date(`${dateStr}T${clean}:00+05:30`).toISOString();
-}
-
 export async function manualUpsertAttendanceLog(input: {
   logId?: string;
   employee: Employee;
   attendance_date: string;
   check_in_time: string; // HH:MM
   check_out_time?: string | null; // HH:MM
+  next_day_checkout?: boolean;
+  status_override?: AttendanceStatus | "auto";
   notes?: string;
 }): Promise<AttendanceLog> {
-  const checkInIso = toIstIso(input.attendance_date, input.check_in_time);
+  const checkInIso = toIstIso(input.attendance_date, input.check_in_time, false);
   const checkOutIso =
     input.check_out_time && input.check_out_time.trim()
-      ? toIstIso(input.attendance_date, input.check_out_time)
+      ? toIstIso(
+          input.attendance_date,
+          input.check_out_time,
+          Boolean(input.next_day_checkout)
+        )
       : null;
 
   if (
     checkOutIso &&
     new Date(checkOutIso).getTime() <= new Date(checkInIso).getTime()
   ) {
-    throw new Error("Check-out time must be after check-in time.");
+    throw new Error(
+      "Check-out time must be after check-in time (enable Overnight +1 day for night shifts)."
+    );
   }
 
   const graceMins = await fetchLateGraceMinutes();
-  const { status, lateMinutes } = computeLateness(
+  const computed = computeLateness(
     input.employee.shift_start,
     graceMins,
     new Date(checkInIso),
     Boolean(input.employee.late_alert_exempt)
   );
+  const status: AttendanceStatus =
+    input.status_override && input.status_override !== "auto"
+      ? input.status_override
+      : computed.status;
+  const lateMinutes = status === "late" ? computed.lateMinutes : 0;
   const cleanNotes = input.notes?.trim() || null;
 
   const supabase = getSupabaseClient();
@@ -1506,37 +1773,47 @@ export async function listApprovedExceptionsRange(
 ): Promise<ExceptionAttendanceLog[]> {
   const supabase = getSupabaseClient();
   if (!supabase) return [];
-  const { data, error } = await supabase
-    .from("exception_attendance_logs")
-    .select(
-      "*, employee:employees(employee_code, full_name, department, hub_location)"
-    )
-    .eq("approval_status", "approved")
-    .gte("attendance_date", startDate)
-    .lte("attendance_date", endDate)
-    .order("attendance_date", { ascending: false })
-    .order("check_in_at", { ascending: false });
-  if (error) throw new Error(error.message);
-  return (data ?? []) as ExceptionAttendanceLog[];
+  const pageSize = 1000;
+  let from = 0;
+  const all: ExceptionAttendanceLog[] = [];
+
+  while (from < 50000) {
+    const { data, error } = await supabase
+      .from("exception_attendance_logs")
+      .select(
+        "*, employee:employees(employee_code, full_name, department, hub_location)"
+      )
+      .eq("approval_status", "approved")
+      .gte("attendance_date", startDate)
+      .lte("attendance_date", endDate)
+      .order("attendance_date", { ascending: false })
+      .order("check_in_at", { ascending: false })
+      .range(from, from + pageSize - 1);
+    if (error) throw new Error(error.message);
+    const batch = (data ?? []) as ExceptionAttendanceLog[];
+    all.push(...batch);
+    if (batch.length < pageSize) break;
+    from += pageSize;
+  }
+
+  return all;
 }
 
-function getScheduledShiftHours(shiftStart: string, shiftEnd: string): number {
-  const [sh = 6, sm = 0] = shiftStart.split(":").map(Number);
-  const [eh = 14, em = 0] = shiftEnd.split(":").map(Number);
-  let diffMins = eh * 60 + em - (sh * 60 + sm);
-  if (diffMins <= 0) diffMins += 24 * 60;
-  return diffMins / 60;
-}
-
-function computeWorkedHours(
-  checkInIso?: string | null,
-  checkOutIso?: string | null
-): number {
-  if (!checkInIso || !checkOutIso) return 0;
-  const diffMs =
-    new Date(checkOutIso).getTime() - new Date(checkInIso).getTime();
-  if (!Number.isFinite(diffMs) || diffMs <= 0) return 0;
-  return Number((diffMs / 3600000).toFixed(2));
+async function listAllEmployeesForPayroll(): Promise<Employee[]> {
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    const { data, error } = await supabase
+      .from("employees")
+      .select(
+        "id, employee_code, full_name, email, phone, department, hub_location, shift_start, shift_end, working_days, late_alert_exempt, is_active, created_at"
+      )
+      .order("full_name", { ascending: true });
+    if (error) throw new Error(error.message);
+    return ((data ?? []) as Employee[]).map((e) =>
+      normalizeEmployee({ ...e, face_descriptors: [] })
+    );
+  }
+  return readLocal<Employee>(LOCAL_EMPLOYEES_KEY).map(normalizeEmployee);
 }
 
 function listIsoDatesBetween(startDate: string, endDate: string): string[] {
@@ -1559,14 +1836,6 @@ function listIsoDatesBetween(startDate: string, endDate: string): string[] {
   return dates;
 }
 
-function fmtShortTime(iso?: string | null): string {
-  if (!iso) return "";
-  return new Date(iso).toLocaleTimeString([], {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
-
 export async function buildPayrollExportData(
   startDate: string,
   endDate: string
@@ -1578,18 +1847,32 @@ export async function buildPayrollExportData(
     throw new Error("From Date must be on or before To Date.");
   }
 
-  const [employees, hubLogs, remoteLogs, leaves] = await Promise.all([
-    listEmployees(),
+  const [allEmployees, hubLogs, remoteLogs, leaves] = await Promise.all([
+    listAllEmployeesForPayroll(),
     listAttendanceRange(startDate, endDate),
     listApprovedExceptionsRange(startDate, endDate),
     listLeavesRange(startDate, endDate),
   ]);
 
+  const todayIst = getIstDateString();
+  const activeLogEmpIds = new Set<string>([
+    ...hubLogs.map((l) => l.employee_id),
+    ...remoteLogs.map((l) => l.employee_id),
+    ...leaves
+      .filter((l) => l.scope === "employee" && l.employee_id)
+      .map((l) => l.employee_id as string),
+  ]);
+
+  // Preserve deactivated employees in payroll exports whenever they have records in range
+  const employees = allEmployees.filter(
+    (e) => e.is_active || activeLogEmpIds.has(e.id)
+  );
+
   const allDates = listIsoDatesBetween(startDate, endDate);
   const companyHolidayDates = new Set(
     leaves.filter((l) => l.scope === "company").map((l) => l.leave_date)
   );
-  const empById = new Map(employees.map((e) => [e.id, e]));
+  const empById = new Map(allEmployees.map((e) => [e.id, e]));
 
   const hubByEmpDate = new Map<string, AttendanceLog>();
   for (const log of hubLogs) {
@@ -1608,12 +1891,17 @@ export async function buildPayrollExportData(
 
   const summary: PayrollSummaryRow[] = employees.map((emp) => {
     const shiftHours = getScheduledShiftHours(emp.shift_start, emp.shift_end);
+    const joinDateIst = emp.created_at
+      ? getIstDateString(new Date(emp.created_at))
+      : startDate;
     let scheduledDays = 0;
     let hubPresentDays = 0;
     let approvedRemoteDays = 0;
+    let halfDays = 0;
     let paidLeaveOrHolidayDays = 0;
     let unpaidLeaveDays = 0;
     let absentDays = 0;
+    let missingCheckOutDays = 0;
     let timesLate = 0;
     let totalLateMinutes = 0;
     let totalHoursWorked = 0;
@@ -1622,7 +1910,12 @@ export async function buildPayrollExportData(
     for (const dateStr of allDates) {
       const weekday = getWeekdayForIsoDate(dateStr);
       const isScheduled = emp.working_days.includes(weekday);
-      if (isScheduled) scheduledDays += 1;
+      const isBeforeJoin = dateStr < joinDateIst;
+      const isFuture = dateStr > todayIst;
+
+      if (isScheduled && !isBeforeJoin && !isFuture) {
+        scheduledDays += 1;
+      }
 
       const key = `${emp.id}:${dateStr}`;
       const hub = hubByEmpDate.get(key);
@@ -1632,18 +1925,26 @@ export async function buildPayrollExportData(
 
       if (hub) {
         hubPresentDays += 1;
+        if (hub.status === "half_day") halfDays += 1;
         if (hub.status === "late") {
           timesLate += 1;
           totalLateMinutes += hub.late_minutes ?? 0;
+        }
+        if (!hub.check_out_at && dateStr < todayIst) {
+          missingCheckOutDays += 1;
         }
         const worked = computeWorkedHours(hub.check_in_at, hub.check_out_at);
         totalHoursWorked += worked;
         if (worked > shiftHours) overtimeHours += worked - shiftHours;
       } else if (remote) {
         approvedRemoteDays += 1;
+        if (remote.status === "half_day") halfDays += 1;
         if (remote.status === "late") {
           timesLate += 1;
           totalLateMinutes += remote.late_minutes ?? 0;
+        }
+        if (!remote.check_out_at && dateStr < todayIst) {
+          missingCheckOutDays += 1;
         }
         const worked = computeWorkedHours(
           remote.check_in_at,
@@ -1651,6 +1952,9 @@ export async function buildPayrollExportData(
         );
         totalHoursWorked += worked;
         if (worked > shiftHours) overtimeHours += worked - shiftHours;
+      } else if (isBeforeJoin || isFuture) {
+        // Do not penalize new joiners before their start date or future days
+        continue;
       } else if (isHoliday) {
         if (isScheduled) paidLeaveOrHolidayDays += 1;
       } else if (empLeave) {
@@ -1659,14 +1963,24 @@ export async function buildPayrollExportData(
         } else {
           if (isScheduled) paidLeaveOrHolidayDays += 1;
         }
-      } else if (isScheduled) {
+      } else if (isScheduled && emp.is_active) {
         absentDays += 1;
       }
     }
 
+    const payableDays = Number(
+      Math.max(
+        0,
+        hubPresentDays +
+          approvedRemoteDays +
+          paidLeaveOrHolidayDays -
+          halfDays * 0.5
+      ).toFixed(1)
+    );
+
     return {
       employeeCode: emp.employee_code,
-      fullName: emp.full_name,
+      fullName: emp.is_active ? emp.full_name : `${emp.full_name} (Inactive)`,
       department: emp.department,
       hubLocation: emp.hub_location,
       shift: emp.late_alert_exempt
@@ -1675,13 +1989,17 @@ export async function buildPayrollExportData(
       scheduledDays,
       hubPresentDays,
       approvedRemoteDays,
+      halfDays,
       paidLeaveOrHolidayDays,
       unpaidLeaveDays,
       absentDays,
+      missingCheckOutDays,
+      payableDays,
       timesLate,
       totalLateMinutes,
       totalHoursWorked: Number(totalHoursWorked.toFixed(2)),
       overtimeHours: Number(overtimeHours.toFixed(2)),
+      isActive: emp.is_active,
     };
   });
 
@@ -1694,6 +2012,7 @@ export async function buildPayrollExportData(
       : 8;
     const worked = computeWorkedHours(log.check_in_at, log.check_out_at);
     const overtime = worked > shiftHours ? Number((worked - shiftHours).toFixed(2)) : 0;
+    const missingOut = !log.check_out_at && log.attendance_date < todayIst;
 
     detailed.push({
       date: log.attendance_date,
@@ -1704,8 +2023,12 @@ export async function buildPayrollExportData(
       source:
         log.entry_method === "manual_admin" ? "Manual (Admin)" : "Hub Kiosk",
       location: log.location_label ?? log.hub_location ?? "",
-      checkIn: fmtShortTime(log.check_in_at),
-      checkOut: fmtShortTime(log.check_out_at),
+      checkIn: formatIstTime(log.check_in_at),
+      checkOut: log.check_out_at
+        ? formatIstTime(log.check_out_at)
+        : missingOut
+        ? "MISSING"
+        : "",
       status: log.status,
       lateMinutes: log.late_minutes ?? 0,
       hoursWorked: worked,
@@ -1721,6 +2044,7 @@ export async function buildPayrollExportData(
       : 8;
     const worked = computeWorkedHours(log.check_in_at, log.check_out_at);
     const overtime = worked > shiftHours ? Number((worked - shiftHours).toFixed(2)) : 0;
+    const missingOut = !log.check_out_at && log.attendance_date < todayIst;
 
     detailed.push({
       date: log.attendance_date,
@@ -1730,8 +2054,12 @@ export async function buildPayrollExportData(
       hubLocation: emp?.hub_location ?? "",
       source: "Remote (Approved)",
       location: log.location_label ?? "",
-      checkIn: fmtShortTime(log.check_in_at),
-      checkOut: fmtShortTime(log.check_out_at),
+      checkIn: formatIstTime(log.check_in_at),
+      checkOut: log.check_out_at
+        ? formatIstTime(log.check_out_at)
+        : missingOut
+        ? "MISSING"
+        : "",
       status: log.status,
       lateMinutes: log.late_minutes ?? 0,
       hoursWorked: worked,
@@ -1786,4 +2114,69 @@ export async function buildPayrollExportData(
   );
 
   return { summary, detailed };
+}
+
+export async function getEmployeeProfileHistory(
+  employeeId: string,
+  days = 30
+): Promise<EmployeeProfileHistory> {
+  const endDate = getIstDateString();
+  const startDt = new Date();
+  startDt.setDate(startDt.getDate() - Math.max(1, days - 1));
+  const startDate = getIstDateString(startDt);
+
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    const [nRes, eRes, lRes] = await Promise.all([
+      supabase
+        .from("attendance_logs")
+        .select("*")
+        .eq("employee_id", employeeId)
+        .gte("attendance_date", startDate)
+        .lte("attendance_date", endDate)
+        .order("attendance_date", { ascending: false }),
+      supabase
+        .from("exception_attendance_logs")
+        .select("*")
+        .eq("employee_id", employeeId)
+        .gte("attendance_date", startDate)
+        .lte("attendance_date", endDate)
+        .order("attendance_date", { ascending: false }),
+      supabase
+        .from("attendance_leaves")
+        .select("*")
+        .or(`scope.eq.company,employee_id.eq.${employeeId}`)
+        .gte("leave_date", startDate)
+        .lte("leave_date", endDate)
+        .order("leave_date", { ascending: false }),
+    ]);
+    if (nRes.error) throw new Error(nRes.error.message);
+    if (eRes.error) throw new Error(eRes.error.message);
+    if (lRes.error) throw new Error(lRes.error.message);
+    return {
+      normalLogs: (nRes.data ?? []) as AttendanceLog[],
+      exceptionLogs: (eRes.data ?? []) as ExceptionAttendanceLog[],
+      leaves: (lRes.data ?? []) as AttendanceLeave[],
+    };
+  }
+
+  return {
+    normalLogs: readLocal<AttendanceLog>(LOCAL_LOGS_KEY)
+      .filter(
+        (l) =>
+          l.employee_id === employeeId &&
+          l.attendance_date >= startDate &&
+          l.attendance_date <= endDate
+      )
+      .sort((a, b) => b.attendance_date.localeCompare(a.attendance_date)),
+    exceptionLogs: readLocal<ExceptionAttendanceLog>(LOCAL_EXCEPTION_LOGS_KEY)
+      .filter(
+        (l) =>
+          l.employee_id === employeeId &&
+          l.attendance_date >= startDate &&
+          l.attendance_date <= endDate
+      )
+      .sort((a, b) => b.attendance_date.localeCompare(a.attendance_date)),
+    leaves: [],
+  };
 }

@@ -33,6 +33,8 @@ export interface Employee {
   late_alert_exempt?: boolean;
   photo_url?: string | null;
   face_descriptors: number[][]; // Array of 128-d face vectors
+  has_face_scan?: boolean;
+  face_sample_count?: number;
   is_active: boolean;
   created_at: string;
 }
@@ -62,7 +64,7 @@ export interface AttendanceLog {
   created_at: string;
   employee?: Pick<
     Employee,
-    "employee_code" | "full_name" | "department" | "hub_location"
+    "employee_code" | "full_name" | "department" | "hub_location" | "photo_url"
   >;
 }
 
@@ -84,7 +86,7 @@ export interface ExceptionAttendanceLog {
   created_at: string;
   employee?: Pick<
     Employee,
-    "employee_code" | "full_name" | "department" | "hub_location"
+    "employee_code" | "full_name" | "department" | "hub_location" | "photo_url"
   >;
 }
 
@@ -138,13 +140,17 @@ export interface PayrollSummaryRow {
   scheduledDays: number;
   hubPresentDays: number;
   approvedRemoteDays: number;
+  halfDays: number;
   paidLeaveOrHolidayDays: number;
   unpaidLeaveDays: number;
   absentDays: number;
+  missingCheckOutDays: number;
+  payableDays: number;
   timesLate: number;
   totalLateMinutes: number;
   totalHoursWorked: number;
   overtimeHours: number;
+  isActive: boolean;
 }
 
 export interface PayrollDetailedRow {
@@ -166,9 +172,16 @@ export interface PayrollDetailedRow {
 
 export interface RecognitionResult {
   matched: boolean;
+  ambiguous?: boolean;
   employee?: Employee;
   distance: number;
   confidence: number; // 0 to 1
+}
+
+export interface EmployeeProfileHistory {
+  normalLogs: AttendanceLog[];
+  exceptionLogs: ExceptionAttendanceLog[];
+  leaves: AttendanceLeave[];
 }
 
 export interface AttendanceActionResult {

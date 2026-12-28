@@ -12,23 +12,39 @@ import {
   Pencil,
   RotateCcw,
   ScanFace,
+  SwitchCamera,
   Trash2,
   Video,
 } from "lucide-react";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { EmployeeAvatar } from "@/components/EmployeeAvatar";
+import { PageLoader } from "@/components/PageLoader";
 import { ListSkeleton } from "@/components/Skeleton";
 import { useAuth } from "@/context/AuthContext";
-import { SuccessTickOverlay } from "@/components/SuccessTickOverlay";
+import {
+  playChimeTone,
+  SuccessTickOverlay,
+} from "@/components/SuccessTickOverlay";
 import { useCameraDevices } from "@/hooks/useCameraDevices";
 import {
   createEmployee,
   deactivateEmployee,
   listEmployeeLateRecords,
+  listEmployees,
   updateEmployeeProfile,
 } from "@/lib/attendanceService";
 import { createAccountInvite } from "@/lib/authService";
 import {
+  captureFaceAvatarBlob,
+  invalidateAvatarCache,
+  resolveAvatarUrls,
+  uploadEmployeeAvatar,
+  type CapturedAvatar,
+} from "@/lib/avatarService";
+import {
   detectSingleFaceDescriptor,
+  estimateVideoBrightness,
+  findDuplicateEnrolledEmployee,
   loadFaceModels,
   type HeadPoseDirection,
 } from "@/lib/faceRecognition";
@@ -82,27 +98,15 @@ const DEPARTMENTS = [
   "Office & Admin",
 ];
 
+const SHIFT_TEMPLATES = [
+  { label: "Morning Delivery", start: "05:30", end: "13:30" },
+  { label: "Collection Hub", start: "06:00", end: "14:00" },
+  { label: "Evening Run", start: "16:00", end: "20:00" },
+  { label: "Night Cold Chain", start: "22:00", end: "06:00" },
+] as const;
+
 function playCaptureChime(finalStep = false) {
-  try {
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext: typeof AudioContext })
-        .webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = "sine";
-    osc.frequency.setValueAtTime(finalStep ? 880 : 660, ctx.currentTime);
-    gain.gain.setValueAtTime(0.08, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.18);
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start();
-    osc.stop(ctx.currentTime + 0.18);
-  } catch {
-    // Ignore audio restrictions
-  }
+  playChimeTone(finalStep ? 880 : 660, 0.18);
 }
 
 function toggleWeekday(list: Weekday[], day: Weekday): Weekday[] {
@@ -124,6 +128,9 @@ export default function EmployeesPage() {
     useCameraDevices();
 
   const [records, setRecords] = useState<EmployeeLateRecord[]>([]);
+  const [directorySearch, setDirectorySearch] = useState("");
+  const [facingMode, setFacingMode] = useState<"user" | "environment">("user");
+  const [lowLightWarn, setLowLightWarn] = useState(false);
   const [loadingList, setLoadingList] = useState(true);
   const [modelsReady, setModelsReady] = useState(false);
   const [cameraActive, setCameraActive] = useState(false);
@@ -166,6 +173,12 @@ export default function EmployeesPage() {
 
   // Guided face scan state
   const [samples, setSamples] = useState<number[][]>([]);
+  const [capturedAvatar, setCapturedAvatar] = useState<CapturedAvatar | null>(
+    null
+  );
+  const [directoryAvatars, setDirectoryAvatars] = useState<
+    Record<string, string>
+  >({});
   const [liveHint, setLiveHint] = useState<string>(
     "Start scan to auto-capture 4 face angles"
   );
@@ -185,6 +198,14 @@ export default function EmployeesPage() {
     try {
       const data = await listEmployeeLateRecords();
       setRecords(data);
+      const paths = data
+        .map((r) => r.employee.photo_url)
+        .filter((p): p is string => Boolean(p));
+      if (paths.length > 0) {
+        void resolveAvatarUrls(paths).then((resolved) => {
+          setDirectoryAvatars((prev) => ({ ...prev, ...resolved }));
+        });
+      }
     } catch (err) {
       setFeedback({
         type: "err",
@@ -206,11 +227,12 @@ export default function EmployeesPage() {
   }, []);
 
   const startCamera = useCallback(
-    async (deviceId?: string) => {
+    async (deviceId?: string, facing?: "user" | "environment") => {
       stopCamera();
       setFeedback(null);
       try {
         const chosenId = deviceId ?? selectedDeviceId;
+        const chosenFacing = facing ?? facingMode;
         const videoConstraints: MediaTrackConstraints = chosenId
           ? {
               deviceId: { exact: chosenId },
@@ -218,7 +240,7 @@ export default function EmployeesPage() {
               height: { ideal: 480 },
             }
           : {
-              facingMode: "user",
+              facingMode: chosenFacing,
               width: { ideal: 640 },
               height: { ideal: 480 },
             };
@@ -286,6 +308,8 @@ export default function EmployeesPage() {
       busyDetectRef.current = true;
 
       try {
+        const luma = estimateVideoBrightness(videoRef.current);
+        setLowLightWarn(luma < 52);
         const sample = await detectSingleFaceDescriptor(videoRef.current);
         if (!sample) {
           stableHitsRef.current = 0;
@@ -318,6 +342,20 @@ export default function EmployeesPage() {
 
         stableHitsRef.current = 0;
         setPoseMatched(false);
+        if (currentStepIndex === 0) {
+          try {
+            const avatar = await captureFaceAvatarBlob(
+              videoRef.current,
+              sample.box
+            );
+            setCapturedAvatar((prev) => {
+              if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
+              return avatar;
+            });
+          } catch {
+            // Non-fatal
+          }
+        }
         const nextCount = currentStepIndex + 1;
         playCaptureChime(nextCount >= ENROLLMENT_STEPS.length);
         setSamples((prev) => [...prev, sample.descriptor]);
@@ -338,6 +376,10 @@ export default function EmployeesPage() {
 
   const handleResetScan = () => {
     setSamples([]);
+    setCapturedAvatar((prev) => {
+      if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
+      return null;
+    });
     stableHitsRef.current = 0;
     setPoseMatched(false);
     setLiveHint(
@@ -360,6 +402,22 @@ export default function EmployeesPage() {
     setSaving(true);
     setFeedback(null);
     try {
+      // Check for accidental duplicate face enrollment across active staff
+      try {
+        const existingEmps = await listEmployees();
+        const duplicate = findDuplicateEnrolledEmployee(samples, existingEmps);
+        if (duplicate) {
+          setFeedback({
+            type: "err",
+            text: `This face closely matches already-registered employee ${duplicate.full_name} (${duplicate.employee_code}). Please verify before saving.`,
+          });
+          setSaving(false);
+          return;
+        }
+      } catch {
+        // Non-fatal if list check fails
+      }
+
       const created = await createEmployee({
         employee_code: employeeCode,
         full_name: fullName,
@@ -373,6 +431,22 @@ export default function EmployeesPage() {
         late_alert_exempt: lateAlertExempt,
         face_descriptors: samples,
       });
+
+      let avatarNote = "";
+      if (capturedAvatar) {
+        try {
+          const avatarPath = await uploadEmployeeAvatar(
+            created.id,
+            capturedAvatar.blob,
+            capturedAvatar.mimeType,
+            capturedAvatar.ext
+          );
+          await updateEmployeeProfile(created.id, { photo_url: avatarPath });
+          invalidateAvatarCache(avatarPath);
+        } catch {
+          avatarNote = " (avatar upload skipped — retry via Re-Scan)";
+        }
+      }
 
       if (email.trim()) {
         try {
@@ -393,12 +467,17 @@ export default function EmployeesPage() {
       setEmail("");
       setLateAlertExempt(false);
       setSamples([]);
+      setCapturedAvatar((prev) => {
+        if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
+        return null;
+      });
       stopCamera();
       setFeedback({
         type: "ok",
-        text: email.trim()
-          ? "Employee registered with schedule and mobile account authorized."
-          : "Employee registered with schedule.",
+        text:
+          (email.trim()
+            ? "Employee registered with schedule and mobile account authorized."
+            : "Employee registered with schedule.") + avatarNote,
       });
       await refreshEmployees();
     } catch (err) {
@@ -416,12 +495,32 @@ export default function EmployeesPage() {
     setSaving(true);
     setFeedback(null);
     try {
+      let avatarPath: string | undefined;
+      if (capturedAvatar) {
+        try {
+          avatarPath = await uploadEmployeeAvatar(
+            rescanEmployee.id,
+            capturedAvatar.blob,
+            capturedAvatar.mimeType,
+            capturedAvatar.ext
+          );
+          invalidateAvatarCache(avatarPath);
+        } catch {
+          // Non-fatal; keep existing avatar if upload fails
+        }
+      }
+
       await updateEmployeeProfile(rescanEmployee.id, {
         face_descriptors: samples,
+        ...(avatarPath ? { photo_url: avatarPath } : {}),
       });
       const targetName = rescanEmployee.full_name;
       setRescanEmployee(null);
       setSamples([]);
+      setCapturedAvatar((prev) => {
+        if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
+        return null;
+      });
       stopCamera();
       setFeedback({
         type: "ok",
@@ -525,6 +624,26 @@ export default function EmployeesPage() {
     }
   };
 
+  // Prevent flashing authenticated Registration form before redirect completes
+  if (
+    authLoading ||
+    !profile ||
+    (profile.role !== "owner" && profile.role !== "admin")
+  ) {
+    return <PageLoader />;
+  }
+
+  const filteredDirectory = records.filter((rec) => {
+    const q = directorySearch.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      rec.employee.full_name.toLowerCase().includes(q) ||
+      rec.employee.employee_code.toLowerCase().includes(q) ||
+      rec.employee.hub_location.toLowerCase().includes(q) ||
+      rec.employee.department.toLowerCase().includes(q)
+    );
+  });
+
   const progressPct = Math.round(
     (samples.length / ENROLLMENT_STEPS.length) * 100
   );
@@ -534,66 +653,117 @@ export default function EmployeesPage() {
 
   return (
     <div className="animate-vf-in space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold text-gray-900">
-            Registration
+          <p className="vf-eyebrow">Team Onboarding</p>
+          <h1 className="font-display mt-1 text-3xl font-medium tracking-tight text-ink">
+            Staff Registration
           </h1>
-          <p className="text-sm text-gray-500">
-            Enroll staff, shifts, and face profiles.
+          <p className="mt-0.5 text-sm text-ink-muted">
+            Enroll employees, shifts &amp; 4-angle face profiles.
           </p>
         </div>
 
-        <div className="flex items-center gap-1.5 rounded-lg border border-gray-200 px-2.5 py-1.5 text-xs text-gray-700">
-          <Video className="h-3.5 w-3.5 text-green-600" />
-          <select
-            aria-label="Select preferred camera"
-            value={selectedDeviceId}
-            onChange={(e) => {
-              const nextId = e.target.value;
-              setSelectedDeviceId(nextId);
-              if (cameraActive) void startCamera(nextId);
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              const next = facingMode === "user" ? "environment" : "user";
+              setFacingMode(next);
+              setSelectedDeviceId("");
+              if (cameraActive) void startCamera("", next);
             }}
-            className="max-w-[190px] bg-transparent focus:outline-none"
+            className="vf-btn-ghost min-h-[38px] text-xs"
+            title="Switch front/rear camera"
           >
-            {devices.length === 0 ? (
-              <option value="">Default Camera</option>
-            ) : (
-              devices.map((cam) => (
-                <option key={cam.deviceId} value={cam.deviceId}>
-                  {cam.label}
-                </option>
-              ))
-            )}
-          </select>
+            <SwitchCamera className="h-3.5 w-3.5 text-moss" />
+            {facingMode === "user" ? "Front Cam" : "Rear Cam"}
+          </button>
+
+          <div className="flex min-h-[38px] items-center gap-1.5 rounded-full border border-line bg-white px-3 py-1.5 text-xs text-ink">
+            <Video className="h-3.5 w-3.5 text-moss" />
+            <select
+              aria-label="Select preferred camera"
+              value={selectedDeviceId}
+              onChange={(e) => {
+                const nextId = e.target.value;
+                setSelectedDeviceId(nextId);
+                if (cameraActive) void startCamera(nextId);
+              }}
+              className="max-w-[170px] bg-transparent focus:outline-none"
+            >
+              {devices.length === 0 ? (
+                <option value="">Default Camera</option>
+              ) : (
+                devices.map((cam) => (
+                  <option key={cam.deviceId} value={cam.deviceId}>
+                    {cam.label}
+                  </option>
+                ))
+              )}
+            </select>
+          </div>
         </div>
       </div>
 
+      {lowLightWarn && cameraActive && (
+        <p className="rounded-xl border border-gold/40 bg-gold/10 px-4 py-2 text-xs font-medium text-[#7c5b14]">
+          Low lighting detected — face a window or bright light for accurate enrollment.
+        </p>
+      )}
+
       {feedback && (
         <p
-          className={`border-l-2 pl-3 text-xs font-medium ${
+          role={feedback.type === "err" ? "alert" : "status"}
+          className={`rounded-xl border px-4 py-2.5 text-xs font-medium ${
             feedback.type === "ok"
-              ? "border-green-600 text-green-800"
-              : "border-red-600 text-red-700"
+              ? "border-moss/25 bg-white text-forest shadow-sm"
+              : "border-danger/25 bg-red-50/80 text-danger"
           }`}
         >
           {feedback.text}
         </p>
       )}
 
-      <div className="grid gap-10 lg:grid-cols-2">
-        {/* Left: Registration Form OR Re-Scan Face Mode */}
-        <form onSubmit={handleSubmit} className="space-y-5">
+      <div className="grid gap-6 lg:grid-cols-2">
+        {/* Left: Stepped Enrollment Card */}
+        <form onSubmit={handleSubmit} className="vf-card space-y-5 p-6">
+          {!rescanEmployee && (
+            <div className="space-y-2 border-b border-line pb-4">
+              <div className="flex items-center justify-between">
+                <p className="vf-eyebrow">01 · Details &amp; Shift Template</p>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {SHIFT_TEMPLATES.map((tpl) => (
+                  <button
+                    key={tpl.label}
+                    type="button"
+                    onClick={() => {
+                      setShiftStart(tpl.start);
+                      setShiftEnd(tpl.end);
+                    }}
+                    className={`rounded-full px-3 py-1 text-[11px] font-semibold transition ${
+                      shiftStart === tpl.start && shiftEnd === tpl.end
+                        ? "bg-forest text-white"
+                        : "bg-cream text-ink-soft hover:bg-cream-d"
+                    }`}
+                  >
+                    {tpl.label} ({tpl.start}–{tpl.end})
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
           {rescanEmployee ? (
-            <div className="flex flex-wrap items-center justify-between gap-2 border-l-2 border-green-600 pl-3 py-1">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-l-2 border-moss py-1 pl-3">
               <div>
-                <p className="text-xs font-semibold uppercase tracking-wide text-green-700">
+                <p className="vf-eyebrow">
                   Re-Scanning Face
                 </p>
-                <p className="text-sm font-medium text-gray-900">
+                <p className="text-sm font-medium text-ink">
                   {rescanEmployee.full_name} ({rescanEmployee.employee_code})
                 </p>
-                <p className="text-xs text-gray-500">
+                <p className="text-xs text-ink-muted">
                   Capture 4 angles to update face profile.
                 </p>
               </div>
@@ -602,9 +772,13 @@ export default function EmployeesPage() {
                 onClick={() => {
                   setRescanEmployee(null);
                   setSamples([]);
+                  setCapturedAvatar((prev) => {
+                    if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
+                    return null;
+                  });
                   stopCamera();
                 }}
-                className="text-xs font-medium text-gray-600 hover:text-gray-900"
+                className="text-xs font-medium text-ink-soft hover:text-ink"
               >
                 Cancel
               </button>
@@ -612,7 +786,7 @@ export default function EmployeesPage() {
           ) : (
           <div className="grid gap-3 sm:grid-cols-2">
             <div>
-              <label className="mb-1 block text-xs font-medium text-gray-700">
+              <label className="mb-1 block text-xs font-semibold text-ink-soft">
                 Employee Code
               </label>
               <input
@@ -620,12 +794,12 @@ export default function EmployeesPage() {
                 value={employeeCode}
                 onChange={(e) => setEmployeeCode(e.target.value)}
                 placeholder="VF-102"
-                className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-green-600 focus:outline-none"
+                className="vf-input"
               />
             </div>
 
             <div>
-              <label className="mb-1 block text-xs font-medium text-gray-700">
+              <label className="mb-1 block text-xs font-semibold text-ink-soft">
                 Full Name
               </label>
               <input
@@ -633,12 +807,12 @@ export default function EmployeesPage() {
                 value={fullName}
                 onChange={(e) => setFullName(e.target.value)}
                 placeholder="Ramesh Kumar"
-                className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-green-600 focus:outline-none"
+                className="vf-input"
               />
             </div>
 
             <div>
-              <label className="mb-1 block text-xs font-medium text-gray-700">
+              <label className="mb-1 block text-xs font-semibold text-ink-soft">
                 Phone
               </label>
               <input
@@ -646,12 +820,12 @@ export default function EmployeesPage() {
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
                 placeholder="+91 98765 43210"
-                className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-green-600 focus:outline-none"
+                className="vf-input"
               />
             </div>
 
             <div>
-              <label className="mb-1 block text-xs font-medium text-gray-700">
+              <label className="mb-1 block text-xs font-semibold text-ink-soft">
                 Email
               </label>
               <input
@@ -659,18 +833,18 @@ export default function EmployeesPage() {
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="ramesh@gmail.com"
-                className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-green-600 focus:outline-none"
+                className="vf-input"
               />
             </div>
 
             <div>
-              <label className="mb-1 block text-xs font-medium text-gray-700">
+              <label className="mb-1 block text-xs font-semibold text-ink-soft">
                 Department
               </label>
               <select
                 value={department}
                 onChange={(e) => setDepartment(e.target.value)}
-                className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm focus:border-green-600 focus:outline-none"
+                className="vf-input"
               >
                 {DEPARTMENTS.map((dept) => (
                   <option key={dept} value={dept}>
@@ -681,7 +855,7 @@ export default function EmployeesPage() {
             </div>
 
             <div>
-              <label className="mb-1 block text-xs font-medium text-gray-700">
+              <label className="mb-1 block text-xs font-semibold text-ink-soft">
                 Hub Location
               </label>
               <input
@@ -689,12 +863,12 @@ export default function EmployeesPage() {
                 value={hubLocation}
                 onChange={(e) => setHubLocation(e.target.value)}
                 placeholder="Coimbatore Central"
-                className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-green-600 focus:outline-none"
+                className="vf-input"
               />
             </div>
 
             <div>
-              <label className="mb-1 block text-xs font-medium text-gray-700">
+              <label className="mb-1 block text-xs font-semibold text-ink-soft">
                 Check-In
               </label>
               <input
@@ -702,12 +876,12 @@ export default function EmployeesPage() {
                 required
                 value={shiftStart}
                 onChange={(e) => setShiftStart(e.target.value)}
-                className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-green-600 focus:outline-none"
+                className="vf-input"
               />
             </div>
 
             <div>
-              <label className="mb-1 block text-xs font-medium text-gray-700">
+              <label className="mb-1 block text-xs font-semibold text-ink-soft">
                 Check-Out
               </label>
               <input
@@ -715,16 +889,16 @@ export default function EmployeesPage() {
                 required
                 value={shiftEnd}
                 onChange={(e) => setShiftEnd(e.target.value)}
-                className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-green-600 focus:outline-none"
+                className="vf-input"
               />
             </div>
 
             <div className="sm:col-span-2">
               <div className="mb-1.5 flex items-center justify-between">
-                <label className="text-xs font-medium text-gray-700">
+                <label className="text-xs font-semibold text-ink-soft">
                   Working Days
                 </label>
-                <span className="text-xs text-green-700">
+                <span className="text-xs font-medium text-moss">
                   {workingDays.length} days / week
                 </span>
               </div>
@@ -738,10 +912,10 @@ export default function EmployeesPage() {
                       onClick={() =>
                         setWorkingDays((prev) => toggleWeekday(prev, day))
                       }
-                      className={`rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${
+                      className={`rounded-full px-3 py-1.5 text-xs font-semibold transition ${
                         selected
-                          ? "bg-green-600 text-white"
-                          : "border border-gray-200 text-gray-600 hover:bg-gray-50"
+                          ? "bg-forest text-white"
+                          : "bg-cream text-ink-soft hover:bg-cream-d"
                       }`}
                     >
                       {day}
@@ -749,12 +923,12 @@ export default function EmployeesPage() {
                   );
                 })}
               </div>
-              <label className="mt-3 flex cursor-pointer items-center gap-2 text-xs text-gray-700">
+              <label className="mt-3 flex cursor-pointer items-center gap-2 text-xs text-ink-soft">
                 <input
                   type="checkbox"
                   checked={lateAlertExempt}
                   onChange={(e) => setLateAlertExempt(e.target.checked)}
-                  className="h-3.5 w-3.5 rounded border-gray-300 text-green-600 accent-green-600"
+                  className="h-3.5 w-3.5 rounded border-line accent-forest"
                 />
                 <span>Flexible timing (exempt from late alerts)</span>
               </label>
@@ -763,10 +937,10 @@ export default function EmployeesPage() {
           )}
 
           {/* Guided Face Scan Area */}
-          <div className="space-y-4 border-t border-gray-200 pt-5">
+          <div className="space-y-4 border-t border-line pt-5">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-gray-700">
-                Face Scan ({samples.length}/{ENROLLMENT_STEPS.length})
+              <span className="vf-eyebrow">
+                02 · Face Scan ({samples.length}/{ENROLLMENT_STEPS.length})
               </span>
 
               <div className="flex items-center gap-2">
@@ -774,7 +948,7 @@ export default function EmployeesPage() {
                   <button
                     type="button"
                     onClick={handleResetScan}
-                    className="inline-flex items-center gap-1 text-xs text-gray-500 hover:text-gray-900"
+                    className="inline-flex items-center gap-1 text-xs font-medium text-ink-muted hover:text-ink"
                   >
                     <RotateCcw className="h-3 w-3" />
                     Reset
@@ -785,7 +959,7 @@ export default function EmployeesPage() {
                   <button
                     type="button"
                     onClick={() => void startCamera()}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-green-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-green-700"
+                    className="vf-btn-primary min-h-[36px] px-3.5 py-1.5 text-xs"
                   >
                     <Camera className="h-3.5 w-3.5" />
                     Start Scan
@@ -794,7 +968,7 @@ export default function EmployeesPage() {
                   <button
                     type="button"
                     onClick={stopCamera}
-                    className="rounded-lg border border-gray-200 px-2.5 py-1 text-xs text-gray-600 hover:bg-gray-50"
+                    className="vf-btn-ghost min-h-[36px] px-3 py-1.5 text-xs"
                   >
                     Stop
                   </button>
@@ -804,7 +978,7 @@ export default function EmployeesPage() {
 
             <div className="flex flex-col items-center py-2">
               <div className="relative flex h-56 w-56 items-center justify-center">
-                <div className="relative h-48 w-48 overflow-hidden rounded-full bg-gray-100">
+                <div className="relative h-48 w-48 overflow-hidden rounded-full bg-cream-d">
                   <video
                     ref={videoRef}
                     playsInline
@@ -812,7 +986,7 @@ export default function EmployeesPage() {
                     className="h-full w-full scale-x-[-1] object-cover"
                   />
                   {!cameraActive && !isEnrollmentComplete && (
-                    <div className="absolute inset-0 flex items-center justify-center text-xs text-gray-400">
+                    <div className="absolute inset-0 flex items-center justify-center text-xs text-ink-muted">
                       Camera off
                     </div>
                   )}
@@ -834,7 +1008,7 @@ export default function EmployeesPage() {
                     cy="120"
                     r="108"
                     fill="none"
-                    stroke="#e5e7eb"
+                    stroke="#e4ddc8"
                     strokeWidth="6"
                   />
                   <circle
@@ -842,7 +1016,7 @@ export default function EmployeesPage() {
                     cy="120"
                     r="108"
                     fill="none"
-                    stroke={poseMatched ? "#22c55e" : "#16a34a"}
+                    stroke={poseMatched ? "#c79a3d" : "#3f5e2d"}
                     strokeWidth="7"
                     strokeLinecap="round"
                     strokeDasharray={ringCircumference}
@@ -852,7 +1026,7 @@ export default function EmployeesPage() {
                 </svg>
 
                 {cameraActive && !isEnrollmentComplete && currentStep && (
-                  <div className="pointer-events-none absolute -bottom-1 flex items-center gap-1 rounded-full bg-green-600 px-3 py-1 text-xs font-medium text-white">
+                  <div className="pointer-events-none absolute -bottom-1 flex items-center gap-1 rounded-full bg-forest px-3 py-1 text-xs font-medium text-white">
                     {currentStep.targetPose === "left" && (
                       <ArrowLeft className="h-3.5 w-3.5" />
                     )}
@@ -867,17 +1041,17 @@ export default function EmployeesPage() {
                 )}
 
                 {isEnrollmentComplete && (
-                  <div className="pointer-events-none absolute -bottom-1 flex items-center gap-1 rounded-full bg-green-600 px-3 py-1 text-xs font-medium text-white">
-                    <CheckCircle2 className="h-3.5 w-3.5" />
+                  <div className="pointer-events-none absolute -bottom-1 flex items-center gap-1 rounded-full bg-forest px-3 py-1 text-xs font-medium text-white">
+                    <CheckCircle2 className="h-3.5 w-3.5 text-gold-light" />
                     <span>Complete</span>
                   </div>
                 )}
               </div>
 
-              <p className="mt-3 text-center text-xs text-gray-600">
+              <p className="mt-3 text-center text-xs text-ink-soft">
                 {!modelsReady && cameraActive ? (
                   <span className="inline-flex items-center gap-1.5">
-                    <Loader2 className="h-3.5 w-3.5 animate-spin text-green-600" />
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-moss" />
                     Loading face models...
                   </span>
                 ) : (
@@ -885,16 +1059,29 @@ export default function EmployeesPage() {
                 )}
               </p>
 
+              {isEnrollmentComplete && capturedAvatar?.previewUrl && (
+                <div className="mt-3 flex items-center gap-2.5 rounded-full border border-moss/25 bg-forest/5 px-3 py-1.5 text-xs">
+                  <EmployeeAvatar
+                    name={rescanEmployee?.full_name || fullName || "Staff"}
+                    src={capturedAvatar.previewUrl}
+                    size="xs"
+                  />
+                  <span className="font-semibold text-forest">
+                    Profile avatar captured
+                  </span>
+                </div>
+              )}
+
               <div className="mt-3 flex gap-4 text-xs">
                 {ENROLLMENT_STEPS.map((step, idx) => (
                   <span
                     key={step.id}
                     className={
                       idx < samples.length
-                        ? "font-semibold text-green-700"
+                        ? "font-semibold text-forest"
                         : idx === samples.length && cameraActive
-                        ? "font-medium text-gray-900"
-                        : "text-gray-400"
+                        ? "font-semibold text-ink"
+                        : "text-ink-muted"
                     }
                   >
                     {idx < samples.length ? "✓ " : ""}
@@ -910,7 +1097,7 @@ export default function EmployeesPage() {
               type="button"
               disabled={saving || !isEnrollmentComplete}
               onClick={() => void handleSaveRescanFace()}
-              className="w-full rounded-lg bg-green-600 py-2.5 text-sm font-medium text-white hover:bg-green-700 disabled:opacity-50"
+              className="vf-btn-primary w-full"
             >
               {saving ? "Saving..." : "Save New Face Scan"}
             </button>
@@ -918,87 +1105,115 @@ export default function EmployeesPage() {
             <button
               type="submit"
               disabled={saving || !isEnrollmentComplete}
-              className="w-full rounded-lg bg-green-600 py-2.5 text-sm font-medium text-white hover:bg-green-700 disabled:opacity-50"
+              className="vf-btn-primary w-full"
             >
               {saving ? "Saving..." : "Register Employee"}
             </button>
           )}
         </form>
 
-        {/* Right: Directory with Full Profile/Schedule Editor, Re-Scan & Late Count */}
-        <div className="space-y-3 border-t border-gray-200 pt-6 lg:border-l lg:border-t-0 lg:pl-8 lg:pt-0">
-          <h2 className="text-sm font-semibold text-gray-900">
-            Staff Directory ({records.length})
-          </h2>
+        {/* Right: Directory with Search, Profile/Schedule Editor, Re-Scan & Late Count */}
+        <div className="vf-card space-y-4 p-6">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p className="vf-eyebrow">Directory</p>
+              <h2 className="font-display text-2xl font-medium text-ink">
+                Staff ({filteredDirectory.length})
+              </h2>
+            </div>
+            <input
+              aria-label="Search staff directory"
+              value={directorySearch}
+              onChange={(e) => setDirectorySearch(e.target.value)}
+              placeholder="Search name, code, hub..."
+              className="vf-input max-w-[200px] py-1.5 text-xs"
+            />
+          </div>
 
           {loadingList ? (
             <ListSkeleton rows={4} />
-          ) : records.length === 0 ? (
-            <p className="py-6 text-xs text-gray-400">
-              No employees registered yet.
+          ) : filteredDirectory.length === 0 ? (
+            <p className="py-6 text-xs text-ink-muted">
+              No matching employees found.
             </p>
           ) : (
-            <ul className="divide-y divide-gray-100">
-              {records.map((rec) => {
+            <ul className="divide-y divide-line">
+              {filteredDirectory.map((rec) => {
                 const emp = rec.employee;
                 const isEditing = editingId === emp.id;
+                const missingFace =
+                  emp.has_face_scan === false ||
+                  (emp.has_face_scan === undefined &&
+                    (!emp.face_descriptors ||
+                      emp.face_descriptors.length === 0));
 
                 return (
                   <li key={emp.id} className="space-y-2.5 py-3.5">
                     <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0">
-                        <p className="text-sm font-medium text-gray-900">
-                          {emp.full_name}{" "}
-                          <span className="text-xs text-gray-400">
-                            {emp.employee_code}
-                          </span>
-                        </p>
-                        <p className="text-xs text-gray-500">
-                          {emp.department} · {emp.hub_location}
-                        </p>
-                        <p className="mt-1 text-xs text-gray-700">
-                          <span className="font-medium text-green-700">
-                            {emp.shift_start.slice(0, 5)} –{" "}
-                            {emp.shift_end.slice(0, 5)}
-                          </span>{" "}
-                          · {emp.working_days.join(", ")} (
-                          {emp.working_days.length}d/wk)
-                        </p>
-                        <p className="mt-0.5 text-xs text-gray-500">
-                          {emp.late_alert_exempt ? (
-                            <span className="font-medium text-green-700">
-                              Flexible timing · No late alerts
+                      <div className="flex min-w-0 items-start gap-3">
+                        <EmployeeAvatar
+                          name={emp.full_name}
+                          src={
+                            emp.photo_url
+                              ? directoryAvatars[emp.photo_url]
+                              : undefined
+                          }
+                          size="md"
+                          className="mt-0.5"
+                        />
+                        <div className="min-w-0">
+                          <p className="text-sm font-semibold text-ink">
+                            {emp.full_name}{" "}
+                            <span className="text-xs font-normal text-ink-muted">
+                              {emp.employee_code}
                             </span>
-                          ) : (
-                            <>
-                              Late count:{" "}
-                              <span
-                                className={
-                                  rec.lateCount > 0
-                                    ? "font-semibold text-red-600"
-                                    : "font-medium text-green-700"
-                                }
-                              >
-                                {rec.lateCount} time
-                                {rec.lateCount === 1 ? "" : "s"}
-                              </span>{" "}
-                              ({rec.punctualityPct}% on-time)
-                            </>
-                          )}
-                          {(!emp.face_descriptors ||
-                            emp.face_descriptors.length === 0) && (
-                            <span className="ml-2 font-medium text-red-600">
-                              · No face scan
-                            </span>
-                          )}
-                        </p>
+                          </p>
+                          <p className="text-xs text-ink-muted">
+                            {emp.department} · {emp.hub_location}
+                          </p>
+                          <p className="mt-1 text-xs text-ink-soft">
+                            <span className="font-semibold text-forest">
+                              {emp.shift_start.slice(0, 5)} –{" "}
+                              {emp.shift_end.slice(0, 5)}
+                            </span>{" "}
+                            · {emp.working_days.join(", ")} (
+                            {emp.working_days.length}d/wk)
+                          </p>
+                          <p className="mt-0.5 text-xs text-ink-muted">
+                            {emp.late_alert_exempt ? (
+                              <span className="font-medium text-moss">
+                                Flexible timing · No late alerts
+                              </span>
+                            ) : (
+                              <>
+                                Late count:{" "}
+                                <span
+                                  className={
+                                    rec.lateCount > 0
+                                      ? "font-semibold text-danger"
+                                      : "font-semibold text-forest"
+                                  }
+                                >
+                                  {rec.lateCount} time
+                                  {rec.lateCount === 1 ? "" : "s"}
+                                </span>{" "}
+                                ({rec.punctualityPct}% on-time)
+                              </>
+                            )}
+                            {missingFace && (
+                              <span className="ml-2 font-medium text-danger">
+                                · No face scan
+                              </span>
+                            )}
+                          </p>
+                        </div>
                       </div>
 
                       <div className="flex shrink-0 flex-wrap items-center justify-end gap-1">
                         <button
                           type="button"
                           onClick={() => handleStartRescan(emp)}
-                          className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-green-700 hover:bg-green-50"
+                          className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-semibold text-moss hover:bg-cream"
                           title="Re-scan face"
                         >
                           <ScanFace className="h-3.5 w-3.5" />
@@ -1011,7 +1226,7 @@ export default function EmployeesPage() {
                               ? setEditingId(null)
                               : handleStartEditEmployee(rec)
                           }
-                          className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50"
+                          className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium text-ink-soft hover:bg-cream"
                         >
                           <Pencil className="h-3.5 w-3.5" />
                           {isEditing ? "Cancel" : "Edit"}
@@ -1019,7 +1234,7 @@ export default function EmployeesPage() {
                         <button
                           type="button"
                           onClick={() => setDeactivateTarget(emp)}
-                          className="p-1.5 text-gray-400 hover:text-red-600"
+                          className="p-1.5 text-ink-muted hover:text-danger"
                           title="Remove employee"
                         >
                           <Trash2 className="h-4 w-4" />
@@ -1028,58 +1243,58 @@ export default function EmployeesPage() {
                     </div>
 
                     {isEditing && (
-                      <div className="space-y-3 border-l-2 border-green-600 pl-3 pt-1">
+                      <div className="space-y-3 border-l-2 border-moss pl-3 pt-1">
                         <div className="grid gap-2 sm:grid-cols-2">
                           <div>
-                            <label className="mb-1 block text-[11px] font-medium text-gray-600">
+                            <label className="mb-1 block text-[11px] font-semibold text-ink-soft">
                               Full Name
                             </label>
                             <input
                               value={editName}
                               onChange={(e) => setEditName(e.target.value)}
-                              className="w-full rounded-lg border border-gray-300 px-2.5 py-1.5 text-xs focus:border-green-600 focus:outline-none"
+                              className="vf-input py-1.5 text-xs"
                             />
                           </div>
                           <div>
-                            <label className="mb-1 block text-[11px] font-medium text-gray-600">
+                            <label className="mb-1 block text-[11px] font-semibold text-ink-soft">
                               Phone
                             </label>
                             <input
                               type="tel"
                               value={editPhone}
                               onChange={(e) => setEditPhone(e.target.value)}
-                              className="w-full rounded-lg border border-gray-300 px-2.5 py-1.5 text-xs focus:border-green-600 focus:outline-none"
+                              className="vf-input py-1.5 text-xs"
                             />
                           </div>
                           <div>
-                            <label className="mb-1 block text-[11px] font-medium text-gray-600">
+                            <label className="mb-1 block text-[11px] font-semibold text-ink-soft">
                               Email
                             </label>
                             <input
                               type="email"
                               value={editEmail}
                               onChange={(e) => setEditEmail(e.target.value)}
-                              className="w-full rounded-lg border border-gray-300 px-2.5 py-1.5 text-xs focus:border-green-600 focus:outline-none"
+                              className="vf-input py-1.5 text-xs"
                             />
                           </div>
                           <div>
-                            <label className="mb-1 block text-[11px] font-medium text-gray-600">
+                            <label className="mb-1 block text-[11px] font-semibold text-ink-soft">
                               Hub Location
                             </label>
                             <input
                               value={editHub}
                               onChange={(e) => setEditHub(e.target.value)}
-                              className="w-full rounded-lg border border-gray-300 px-2.5 py-1.5 text-xs focus:border-green-600 focus:outline-none"
+                              className="vf-input py-1.5 text-xs"
                             />
                           </div>
                           <div className="sm:col-span-2">
-                            <label className="mb-1 block text-[11px] font-medium text-gray-600">
+                            <label className="mb-1 block text-[11px] font-semibold text-ink-soft">
                               Department
                             </label>
                             <select
                               value={editDept}
                               onChange={(e) => setEditDept(e.target.value)}
-                              className="w-full rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-xs focus:border-green-600 focus:outline-none"
+                              className="vf-input py-1.5 text-xs"
                             >
                               {DEPARTMENTS.map((dept) => (
                                 <option key={dept} value={dept}>
@@ -1089,25 +1304,25 @@ export default function EmployeesPage() {
                             </select>
                           </div>
                           <div>
-                            <label className="mb-1 block text-[11px] font-medium text-gray-600">
+                            <label className="mb-1 block text-[11px] font-semibold text-ink-soft">
                               Check-In Time
                             </label>
                             <input
                               type="time"
                               value={editStart}
                               onChange={(e) => setEditStart(e.target.value)}
-                              className="w-full rounded-lg border border-gray-300 px-2.5 py-1.5 text-xs focus:border-green-600 focus:outline-none"
+                              className="vf-input py-1.5 text-xs"
                             />
                           </div>
                           <div>
-                            <label className="mb-1 block text-[11px] font-medium text-gray-600">
+                            <label className="mb-1 block text-[11px] font-semibold text-ink-soft">
                               Check-Out Time
                             </label>
                             <input
                               type="time"
                               value={editEnd}
                               onChange={(e) => setEditEnd(e.target.value)}
-                              className="w-full rounded-lg border border-gray-300 px-2.5 py-1.5 text-xs focus:border-green-600 focus:outline-none"
+                              className="vf-input py-1.5 text-xs"
                             />
                           </div>
                         </div>
@@ -1124,10 +1339,10 @@ export default function EmployeesPage() {
                                     toggleWeekday(prev, day)
                                   )
                                 }
-                                className={`rounded px-2 py-1 text-[11px] font-medium ${
+                                className={`rounded-full px-2.5 py-1 text-[11px] font-semibold ${
                                   selected
-                                    ? "bg-green-600 text-white"
-                                    : "border border-gray-200 text-gray-600"
+                                    ? "bg-forest text-white"
+                                    : "bg-cream text-ink-soft hover:bg-cream-d"
                                 }`}
                               >
                                 {day}
@@ -1136,12 +1351,12 @@ export default function EmployeesPage() {
                           })}
                         </div>
 
-                        <label className="flex cursor-pointer items-center gap-2 text-xs text-gray-700">
+                        <label className="flex cursor-pointer items-center gap-2 text-xs text-ink-soft">
                           <input
                             type="checkbox"
                             checked={editLateExempt}
                             onChange={(e) => setEditLateExempt(e.target.checked)}
-                            className="h-3.5 w-3.5 rounded border-gray-300 text-green-600 accent-green-600"
+                            className="h-3.5 w-3.5 rounded border-line accent-forest"
                           />
                           <span>Flexible timing (exempt from late alerts)</span>
                         </label>
@@ -1150,7 +1365,7 @@ export default function EmployeesPage() {
                           type="button"
                           disabled={savingEdit}
                           onClick={() => void handleSaveEditEmployee(emp.id)}
-                          className="rounded-lg bg-green-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-green-700 disabled:opacity-50"
+                          className="vf-btn-primary min-h-[36px] px-4 py-1.5 text-xs"
                         >
                           {savingEdit ? "Saving..." : "Save Changes"}
                         </button>

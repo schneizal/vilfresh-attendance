@@ -10,6 +10,8 @@ export interface UserProfile {
   requested_phone?: string | null;
   requested_department?: string | null;
   requested_hub?: string | null;
+  requested_avatar_path?: string | null;
+  requested_face_descriptors?: number[][] | null;
   employee_id?: string | null;
   is_active: boolean;
   created_at: string;
