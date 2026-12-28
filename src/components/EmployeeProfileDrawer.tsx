@@ -126,7 +126,7 @@ export function EmployeeProfileDrawer({
 
   const stats = useMemo(() => {
     const approvedRemote = exceptionLogs.filter(
-      (l) => l.approval_status === "approved"
+      (l) => l.approval_status !== "rejected"
     );
     const presentDays = normalLogs.length + approvedRemote.length;
     const lateHub = normalLogs.filter((l) => l.status === "late");
@@ -427,15 +427,23 @@ export function EmployeeProfileDrawer({
                             )}
                           </div>
                           <span
-                            className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold capitalize ${
-                              item.log.approval_status === "approved"
-                                ? "bg-forest/10 text-forest"
-                                : item.log.approval_status === "rejected"
+                            className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                              item.log.status === "late"
                                 ? "bg-red-50 text-danger"
-                                : "bg-gold/15 text-[#8a6518]"
+                                : item.log.status === "half_day"
+                                ? "bg-gold/15 text-[#8a6518]"
+                                : "bg-forest/10 text-forest"
                             }`}
                           >
-                            {item.log.approval_status}
+                            {item.log.status === "late"
+                              ? `Late${
+                                  item.log.late_minutes
+                                    ? ` +${item.log.late_minutes}m`
+                                    : ""
+                                }`
+                              : item.log.status === "half_day"
+                              ? "Half Day"
+                              : "On Time"}
                           </span>
                         </li>
                       );

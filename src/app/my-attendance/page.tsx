@@ -359,15 +359,19 @@ export default function MyAttendancePage() {
                     {fmtTime(log.check_in_at)} – {fmtTime(log.check_out_at)}
                   </p>
                   <span
-                    className={`capitalize ${
-                      log.approval_status === "approved"
-                        ? "font-semibold text-forest"
-                        : log.approval_status === "rejected"
+                    className={
+                      log.status === "late"
                         ? "font-semibold text-danger"
-                        : "text-ink-muted"
-                    }`}
+                        : log.status === "half_day"
+                        ? "font-semibold text-[#8a6518]"
+                        : "font-semibold text-forest"
+                    }
                   >
-                    {log.approval_status}
+                    {log.status === "late"
+                      ? `Late${log.late_minutes ? ` (+${log.late_minutes}m)` : ""}`
+                      : log.status === "half_day"
+                      ? "Half Day"
+                      : "On Time"}
                   </span>
                 </div>
               </li>

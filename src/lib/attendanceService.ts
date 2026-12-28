@@ -1406,7 +1406,7 @@ export async function recordRemoteExceptionAttendance(
           location_accuracy_m: location.accuracy,
           location_label: location.label,
           reason: cleanReason,
-          approval_status: "pending",
+          approval_status: "approved",
         })
         .select("*")
         .single();
@@ -1498,7 +1498,7 @@ export async function recordRemoteExceptionAttendance(
       location_accuracy_m: location.accuracy,
       location_label: location.label,
       reason: cleanReason,
-      approval_status: "pending",
+      approval_status: "approved",
       created_at: nowIso,
     };
     writeLocal(LOCAL_EXCEPTION_LOGS_KEY, [created, ...logs]);
@@ -2052,7 +2052,7 @@ export async function buildPayrollExportData(
       fullName: log.employee?.full_name ?? emp?.full_name ?? "",
       department: log.employee?.department ?? emp?.department ?? "",
       hubLocation: emp?.hub_location ?? "",
-      source: "Remote (Approved)",
+      source: "Remote",
       location: log.location_label ?? "",
       checkIn: formatIstTime(log.check_in_at),
       checkOut: log.check_out_at

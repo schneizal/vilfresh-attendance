@@ -4,7 +4,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
-  Check,
   Copy,
   Download,
   ExternalLink,
@@ -12,7 +11,6 @@ import {
   Plus,
   RefreshCw,
   Trash2,
-  X,
 } from "lucide-react";
 import { EmployeeAvatar } from "@/components/EmployeeAvatar";
 import { EmployeeProfileDrawer } from "@/components/EmployeeProfileDrawer";
@@ -32,9 +30,7 @@ import {
   manualUpsertAttendanceLog,
   markAllNotificationsRead,
   markNotificationRead,
-  updateExceptionApproval,
 } from "@/lib/attendanceService";
-import { recordAuditEntry } from "@/lib/authService";
 import { resolveAvatarUrls } from "@/lib/avatarService";
 import { buildGoogleMapsUrl } from "@/lib/locationService";
 import { sendTestPushToThisDevice } from "@/lib/pushService";
@@ -365,6 +361,28 @@ export default function LogbookPage() {
       });
   }, [lateRecords, scopedEmpIds, search]);
 
+  const filteredPresentEntries = useMemo(() => {
+    const entries: Array<
+      | { kind: "hub"; checkInAt: string; log: AttendanceLog }
+      | { kind: "remote"; checkInAt: string; log: ExceptionAttendanceLog }
+    > = [
+      ...filteredNormalLogs.map((log) => ({
+        kind: "hub" as const,
+        checkInAt: log.check_in_at,
+        log,
+      })),
+      ...filteredExceptionLogs
+        .filter((l) => l.approval_status !== "rejected")
+        .map((log) => ({
+          kind: "remote" as const,
+          checkInAt: log.check_in_at,
+          log,
+        })),
+    ];
+    entries.sort((a, b) => b.checkInAt.localeCompare(a.checkInAt));
+    return entries;
+  }, [filteredExceptionLogs, filteredNormalLogs]);
+
   const unreadAlertsCount = useMemo(
     () => notifications.filter((n) => !n.is_read).length,
     [notifications]
@@ -376,16 +394,12 @@ export default function LogbookPage() {
         ? true
         : scopedEmpIds.has(l.employee_id)
     );
-    const scopedExceptions = exceptionLogs.filter((l) =>
-      hubFilter === "ALL" && deptFilter === "ALL"
-        ? true
-        : scopedEmpIds.has(l.employee_id)
-    );
-    const approvedRemote = scopedExceptions.filter(
-      (l) => l.approval_status === "approved"
-    );
-    const pendingRemote = scopedExceptions.filter(
-      (l) => l.approval_status === "pending"
+    const scopedExceptions = exceptionLogs.filter(
+      (l) =>
+        l.approval_status !== "rejected" &&
+        (hubFilter === "ALL" && deptFilter === "ALL"
+          ? true
+          : scopedEmpIds.has(l.employee_id))
     );
     const onLeaveCount = leaves.filter(
       (l) =>
@@ -397,21 +411,23 @@ export default function LogbookPage() {
     ).length;
 
     const hubPresent = scopedHubLogs.length;
-    const remotePresent = approvedRemote.length;
-    const totalPresent = hubPresent + remotePresent;
+    const remotePresent = scopedExceptions.length;
+    const uniquePresent = new Set([
+      ...scopedHubLogs.map((l) => l.employee_id),
+      ...scopedExceptions.map((l) => l.employee_id),
+    ]).size;
     const lateToday =
       scopedHubLogs.filter((l) => l.status === "late").length +
-      approvedRemote.filter((l) => l.status === "late").length;
+      scopedExceptions.filter((l) => l.status === "late").length;
 
     return {
       total: scopedEmployees.length,
       hubPresent,
       remotePresent,
-      present: totalPresent,
+      present: uniquePresent,
       onLeave: onLeaveCount,
       absent: absentEmployees.length,
       lateToday,
-      pendingRemote: pendingRemote.length,
     };
   }, [
     absentEmployees.length,
@@ -437,32 +453,12 @@ export default function LogbookPage() {
       `Absent: ${stats.absent}`,
       `Late: ${stats.lateToday}`,
       `On Leave: ${stats.onLeave}`,
-      `Pending Remote Approvals: ${stats.pendingRemote}`,
     ];
     try {
       await navigator.clipboard.writeText(lines.join("\n"));
       setInfoMsg("WhatsApp morning summary copied to clipboard.");
     } catch {
       setError("Could not copy summary to clipboard.");
-    }
-  };
-
-  const handleApproval = async (
-    id: string,
-    status: "approved" | "rejected"
-  ) => {
-    try {
-      await updateExceptionApproval(id, status);
-      await recordAuditEntry(
-        status === "approved" ? "approve_exception" : "reject_exception",
-        id,
-        { status }
-      );
-      await loadData();
-    } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Failed to update approval status."
-      );
     }
   };
 
@@ -705,6 +701,7 @@ export default function LogbookPage() {
         "Date",
         "Code",
         "Name",
+        "Source",
         "Location",
         "Latitude",
         "Longitude",
@@ -713,18 +710,38 @@ export default function LogbookPage() {
         "Status",
         "Late Mins",
       ];
-      const rows = filteredNormalLogs.map((log) => [
-        log.attendance_date,
-        log.employee?.employee_code ?? "",
-        log.employee?.full_name ?? "",
-        log.location_label ?? log.hub_location ?? "",
-        log.latitude ?? "",
-        log.longitude ?? "",
-        formatIstTime(log.check_in_at),
-        formatIstTime(log.check_out_at),
-        log.status,
-        log.late_minutes ?? 0,
-      ]);
+      const rows = filteredPresentEntries.map((entry) => {
+        if (entry.kind === "hub") {
+          const log = entry.log;
+          return [
+            log.attendance_date,
+            log.employee?.employee_code ?? "",
+            log.employee?.full_name ?? "",
+            "Hub",
+            log.location_label ?? log.hub_location ?? "",
+            log.latitude ?? "",
+            log.longitude ?? "",
+            formatIstTime(log.check_in_at),
+            formatIstTime(log.check_out_at),
+            log.status,
+            log.late_minutes ?? 0,
+          ];
+        }
+        const log = entry.log;
+        return [
+          log.attendance_date,
+          log.employee?.employee_code ?? "",
+          log.employee?.full_name ?? "",
+          "Remote",
+          log.location_label ?? "",
+          log.latitude ?? "",
+          log.longitude ?? "",
+          formatIstTime(log.check_in_at),
+          formatIstTime(log.check_out_at),
+          log.status,
+          log.late_minutes ?? 0,
+        ];
+      });
       downloadCsv(headers, rows, `vilfresh-logbook-${selectedDate}.csv`);
     } else if (activeTab === "absent") {
       const headers = [
@@ -753,7 +770,8 @@ export default function LogbookPage() {
         "Reason",
         "Check-In",
         "Check-Out",
-        "Approval",
+        "Status",
+        "Late Mins",
       ];
       const rows = filteredExceptionLogs.map((log) => [
         log.attendance_date,
@@ -763,7 +781,8 @@ export default function LogbookPage() {
         log.reason ?? "",
         formatIstTime(log.check_in_at),
         formatIstTime(log.check_out_at),
-        log.approval_status,
+        log.status,
+        log.late_minutes ?? 0,
       ]);
       downloadCsv(headers, rows, `vilfresh-exceptions-${selectedDate}.csv`);
     } else {
@@ -823,7 +842,7 @@ export default function LogbookPage() {
             Attendance Logbook
           </h1>
           <p className="mt-0.5 text-sm text-ink-muted">
-            Daily check-ins, remote approvals, leaves &amp; monthly payroll.
+            Daily check-ins, remote logs, leaves &amp; monthly report.
           </p>
         </div>
 
@@ -965,16 +984,12 @@ export default function LogbookPage() {
             </p>
           </div>
           <div className="vf-card p-4 sm:p-5">
-            <p className="vf-eyebrow">Pending Remote</p>
-            <p
-              className={`font-display mt-1.5 text-3xl font-semibold tabular-nums ${
-                stats.pendingRemote > 0 ? "text-gold" : "text-ink"
-              }`}
-            >
-              {stats.pendingRemote}
+            <p className="vf-eyebrow">Remote Check-Ins</p>
+            <p className="font-display mt-1.5 text-3xl font-semibold tabular-nums text-sage">
+              {stats.remotePresent}
             </p>
             <p className="mt-1 text-[11px] text-ink-muted">
-              Awaiting review
+              Field &amp; off-site
             </p>
           </div>
         </div>
@@ -1053,7 +1068,7 @@ export default function LogbookPage() {
           >
             {(
               [
-                ["normal", `Present (${filteredNormalLogs.length})`],
+                ["normal", `Present (${filteredPresentEntries.length})`],
                 ["absent", `Absent (${absentEmployees.length})`],
                 ["exceptions", `Exceptions (${filteredExceptionLogs.length})`],
                 ["track_record", `Track Record (${filteredLateRecords.length})`],
@@ -1161,7 +1176,7 @@ export default function LogbookPage() {
               <tbody className="divide-y divide-line">
                 {loading ? (
                   <TableSkeleton cols={7} rows={4} />
-                ) : filteredNormalLogs.length === 0 ? (
+                ) : filteredPresentEntries.length === 0 ? (
                   <tr>
                     <td
                       colSpan={7}
@@ -1171,87 +1186,170 @@ export default function LogbookPage() {
                     </td>
                   </tr>
                 ) : (
-                  filteredNormalLogs.map((log) => (
-                    <tr
-                      key={log.id}
-                      onClick={() => setProfileDrawerEmpId(log.employee_id)}
-                      className="cursor-pointer transition hover:bg-cream/40"
-                    >
-                      <td className="py-3 pr-4">
-                        <div className="flex items-center gap-3">
-                          <EmployeeAvatar
-                            name={log.employee?.full_name ?? "Unknown"}
-                            src={
-                              log.employee?.photo_url
-                                ? avatarUrls[log.employee.photo_url]
-                                : undefined
-                            }
-                            size="sm"
-                          />
-                          <div className="min-w-0">
-                            <p className="truncate font-semibold text-ink">
-                              {log.employee?.full_name ?? "Unknown"}
-                            </p>
-                            <p className="text-xs text-ink-muted">
-                              {log.employee?.employee_code ??
-                                log.employee_id.slice(0, 8)}
-                            </p>
-                          </div>
-                        </div>
-                      </td>
-                      <td className="py-3 pr-4 text-xs">
-                        <p className="text-ink-soft">
-                          {log.location_label || log.hub_location || "—"}
-                        </p>
-                        {log.latitude != null && log.longitude != null && (
-                          <a
-                            href={buildGoogleMapsUrl(
-                              log.latitude,
-                              log.longitude
-                            )}
-                            target="_blank"
-                            rel="noreferrer"
-                            onClick={(e) => e.stopPropagation()}
-                            className="inline-flex items-center gap-1 font-medium text-moss hover:underline"
-                          >
-                            Map <ExternalLink className="h-3 w-3" />
-                          </a>
-                        )}
-                        {log.notes && (
-                          <p className="text-[11px] text-ink-muted">
-                            {log.notes}
-                          </p>
-                        )}
-                      </td>
-                      <td className="py-3 pr-4 text-ink">
-                        {formatIstTime(log.check_in_at)}
-                      </td>
-                      <td className="py-3 pr-4 text-ink-soft">
-                        {formatIstTime(log.check_out_at)}
-                      </td>
-                      <td className="py-3 pr-4">
-                        {statusBadge(log.status, log.late_minutes)}
-                      </td>
-                      <td className="py-3 pr-4 text-xs text-ink-muted">
-                        {log.confidence_score
-                          ? `${Math.round(log.confidence_score * 100)}%`
-                          : "Manual"}
-                      </td>
-                      <td className="py-3 text-right">
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            openEditManualEntry(log);
-                          }}
-                          className="inline-flex min-h-[34px] items-center gap-1 rounded-full px-2.5 text-xs font-semibold text-moss hover:bg-cream-d"
+                  filteredPresentEntries.map((entry) => {
+                    if (entry.kind === "remote") {
+                      const log = entry.log;
+                      return (
+                        <tr
+                          key={`remote-${log.id}`}
+                          onClick={() => setProfileDrawerEmpId(log.employee_id)}
+                          className="cursor-pointer transition hover:bg-cream/40"
                         >
-                          <Pencil className="h-3.5 w-3.5" />
-                          Edit
-                        </button>
-                      </td>
-                    </tr>
-                  ))
+                          <td className="py-3 pr-4">
+                            <div className="flex items-center gap-3">
+                              <EmployeeAvatar
+                                name={log.employee?.full_name ?? "Unknown"}
+                                src={
+                                  log.employee?.photo_url
+                                    ? avatarUrls[log.employee.photo_url]
+                                    : undefined
+                                }
+                                size="sm"
+                              />
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5">
+                                  <p className="truncate font-semibold text-ink">
+                                    {log.employee?.full_name ?? "Unknown"}
+                                  </p>
+                                  <span className="shrink-0 rounded-full bg-sage/15 px-2 py-0.5 text-[10px] font-semibold text-moss">
+                                    Remote
+                                  </span>
+                                </div>
+                                <p className="text-xs text-ink-muted">
+                                  {log.employee?.employee_code ??
+                                    log.employee_id.slice(0, 8)}
+                                </p>
+                              </div>
+                            </div>
+                          </td>
+                          <td className="py-3 pr-4 text-xs">
+                            <p className="text-ink-soft">
+                              {log.location_label || "GPS Recorded"}
+                            </p>
+                            {log.latitude != null && log.longitude != null && (
+                              <a
+                                href={buildGoogleMapsUrl(
+                                  log.latitude,
+                                  log.longitude
+                                )}
+                                target="_blank"
+                                rel="noreferrer"
+                                onClick={(e) => e.stopPropagation()}
+                                className="inline-flex items-center gap-1 font-medium text-moss hover:underline"
+                              >
+                                Map <ExternalLink className="h-3 w-3" />
+                              </a>
+                            )}
+                            {log.reason && (
+                              <p className="text-[11px] text-ink-muted">
+                                {log.reason}
+                              </p>
+                            )}
+                          </td>
+                          <td className="py-3 pr-4 text-ink">
+                            {formatIstTime(log.check_in_at)}
+                          </td>
+                          <td className="py-3 pr-4 text-ink-soft">
+                            {formatIstTime(log.check_out_at)}
+                          </td>
+                          <td className="py-3 pr-4">
+                            {statusBadge(log.status, log.late_minutes)}
+                          </td>
+                          <td className="py-3 pr-4 text-xs text-ink-muted">
+                            {log.confidence_score
+                              ? `${Math.round(log.confidence_score * 100)}%`
+                              : "GPS"}
+                          </td>
+                          <td className="py-3 text-right text-xs text-ink-muted">
+                            Remote
+                          </td>
+                        </tr>
+                      );
+                    }
+
+                    const log = entry.log;
+                    return (
+                      <tr
+                        key={`hub-${log.id}`}
+                        onClick={() => setProfileDrawerEmpId(log.employee_id)}
+                        className="cursor-pointer transition hover:bg-cream/40"
+                      >
+                        <td className="py-3 pr-4">
+                          <div className="flex items-center gap-3">
+                            <EmployeeAvatar
+                              name={log.employee?.full_name ?? "Unknown"}
+                              src={
+                                log.employee?.photo_url
+                                  ? avatarUrls[log.employee.photo_url]
+                                  : undefined
+                              }
+                              size="sm"
+                            />
+                            <div className="min-w-0">
+                              <p className="truncate font-semibold text-ink">
+                                {log.employee?.full_name ?? "Unknown"}
+                              </p>
+                              <p className="text-xs text-ink-muted">
+                                {log.employee?.employee_code ??
+                                  log.employee_id.slice(0, 8)}
+                              </p>
+                            </div>
+                          </div>
+                        </td>
+                        <td className="py-3 pr-4 text-xs">
+                          <p className="text-ink-soft">
+                            {log.location_label || log.hub_location || "—"}
+                          </p>
+                          {log.latitude != null && log.longitude != null && (
+                            <a
+                              href={buildGoogleMapsUrl(
+                                log.latitude,
+                                log.longitude
+                              )}
+                              target="_blank"
+                              rel="noreferrer"
+                              onClick={(e) => e.stopPropagation()}
+                              className="inline-flex items-center gap-1 font-medium text-moss hover:underline"
+                            >
+                              Map <ExternalLink className="h-3 w-3" />
+                            </a>
+                          )}
+                          {log.notes && (
+                            <p className="text-[11px] text-ink-muted">
+                              {log.notes}
+                            </p>
+                          )}
+                        </td>
+                        <td className="py-3 pr-4 text-ink">
+                          {formatIstTime(log.check_in_at)}
+                        </td>
+                        <td className="py-3 pr-4 text-ink-soft">
+                          {formatIstTime(log.check_out_at)}
+                        </td>
+                        <td className="py-3 pr-4">
+                          {statusBadge(log.status, log.late_minutes)}
+                        </td>
+                        <td className="py-3 pr-4 text-xs text-ink-muted">
+                          {log.confidence_score
+                            ? `${Math.round(log.confidence_score * 100)}%`
+                            : "Manual"}
+                        </td>
+                        <td className="py-3 text-right">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openEditManualEntry(log);
+                            }}
+                            className="inline-flex min-h-[34px] items-center gap-1 rounded-full px-2.5 text-xs font-semibold text-moss hover:bg-cream-d"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                            Edit
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>
@@ -1498,7 +1596,7 @@ export default function LogbookPage() {
                   <th className="py-2.5 pr-4">GPS Location</th>
                   <th className="py-2.5 pr-4">Reason</th>
                   <th className="py-2.5 pr-4">In / Out</th>
-                  <th className="py-2.5">Approval</th>
+                  <th className="py-2.5">Status</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-line">
@@ -1568,45 +1666,13 @@ export default function LogbookPage() {
                         {formatIstTime(log.check_in_at)} /{" "}
                         {formatIstTime(log.check_out_at)}
                       </td>
-                      <td
-                        className="py-3"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <div className="flex items-center gap-2 text-xs">
-                          <span
-                            className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold capitalize ${
-                              log.approval_status === "approved"
-                                ? "bg-forest/10 text-forest"
-                                : log.approval_status === "rejected"
-                                ? "bg-red-50 text-danger"
-                                : "bg-gold/15 text-[#8a6518]"
-                            }`}
-                          >
-                            {log.approval_status}
-                          </span>
-                          {log.approval_status === "pending" && (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  void handleApproval(log.id, "approved")
-                                }
-                                className="flex h-8 w-8 items-center justify-center rounded-full bg-forest text-white hover:bg-[#29422a]"
-                                aria-label="Approve remote check-in"
-                              >
-                                <Check className="h-3.5 w-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  void handleApproval(log.id, "rejected")
-                                }
-                                className="flex h-8 w-8 items-center justify-center rounded-full border border-line bg-white text-ink-soft hover:text-danger"
-                                aria-label="Reject remote check-in"
-                              >
-                                <X className="h-3.5 w-3.5" />
-                              </button>
-                            </>
+                      <td className="py-3">
+                        <div className="flex flex-col items-start gap-0.5 text-xs">
+                          {statusBadge(log.status, log.late_minutes)}
+                          {log.confidence_score != null && (
+                            <span className="text-[11px] text-ink-muted">
+                              {Math.round(log.confidence_score * 100)}% match
+                            </span>
                           )}
                         </div>
                       </td>

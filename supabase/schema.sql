@@ -94,7 +94,7 @@ create table if not exists public.exception_attendance_logs (
   location_accuracy_m real,
   location_label text,
   reason text,
-  approval_status text not null default 'pending' check (approval_status in ('pending', 'approved', 'rejected')),
+  approval_status text not null default 'approved' check (approval_status in ('pending', 'approved', 'rejected')),
   created_at timestamptz not null default now(),
   unique (employee_id, attendance_date)
 );
@@ -1361,7 +1361,7 @@ begin
     values (
       v_emp.id, v_date, v_ts, v_status, v_late_mins,
       round(p_confidence::numeric, 3)::real,
-      p_latitude, p_longitude, p_accuracy, p_location_label, v_reason, 'pending'
+      p_latitude, p_longitude, p_accuracy, p_location_label, v_reason, 'approved'
     )
     returning * into v_row;
 
@@ -1381,7 +1381,7 @@ begin
       'late_minutes', v_late_mins,
       'message', case
         when v_status = 'late' then 'Remote Check-In recorded (' || v_late_mins || ' min late — alert sent)'
-        else 'Remote Exception Check-In recorded for ' || v_emp.full_name || '.'
+        else 'Remote Check-In recorded for ' || v_emp.full_name || '.'
       end,
       'log_id', v_row.id
     );
@@ -1816,7 +1816,7 @@ create policy "exceptions_insert_rbac" on public.exception_attendance_logs for i
     and (longitude is not null)
     and (
       (public.get_my_role() = any (array['owner','admin']))
-      or ((employee_id = public.get_my_employee_id()) and (approval_status = 'pending'))
+      or ((employee_id = public.get_my_employee_id()) and (approval_status in ('approved', 'pending')))
     )
   );
 create policy "exceptions_update_rbac" on public.exception_attendance_logs for update to authenticated

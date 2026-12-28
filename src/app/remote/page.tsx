@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Camera, ExternalLink, MapPin, RefreshCw, ScanFace, Video } from "lucide-react";
+import { Camera, ExternalLink, MapPin, RefreshCw, ScanFace, SunMedium, Video } from "lucide-react";
 import { PageLoader } from "@/components/PageLoader";
 import {
   playSuccessChime,
@@ -12,10 +12,11 @@ import { useAuth } from "@/context/AuthContext";
 import { useCameraDevices } from "@/hooks/useCameraDevices";
 import { recordRemoteExceptionAttendance } from "@/lib/attendanceService";
 import {
-  checkBasicLiveness,
-  detectSingleFaceDescriptor,
+  captureVerifiedFaceBurst,
+  estimateVideoBrightness,
   loadFaceModels,
   matchEmployeeFace,
+  warmupFaceModels,
 } from "@/lib/faceRecognition";
 import {
   buildGoogleMapsUrl,
@@ -44,6 +45,7 @@ export default function RemoteCheckInPage() {
 
   const [modelsReady, setModelsReady] = useState(false);
   const [cameraActive, setCameraActive] = useState(false);
+  const [lowLight, setLowLight] = useState(false);
   const [verifying, setVerifying] = useState(false);
   const [resultMsg, setResultMsg] = useState<{
     kind: "ok" | "err";
@@ -132,6 +134,12 @@ export default function RemoteCheckInPage() {
           audio: false,
         });
         streamRef.current = stream;
+        const videoTrack = stream.getVideoTracks()[0];
+        if (videoTrack) {
+          videoTrack.onended = () => {
+            setCameraActive(false);
+          };
+        }
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
           await videoRef.current.play();
@@ -155,7 +163,10 @@ export default function RemoteCheckInPage() {
     setLocating(true);
     setLocationError(null);
     try {
-      const loc = await captureCurrentLocation({ freshOnly: true });
+      const loc = await captureCurrentLocation({
+        freshOnly: true,
+        maxAccuracyMeters: 500,
+      });
       setLocation(loc);
     } catch (err) {
       setLocation(null);
@@ -170,7 +181,21 @@ export default function RemoteCheckInPage() {
   useEffect(() => {
     if (!profile) return;
     void fetchLocation();
-    void loadFaceModels().then(() => setModelsReady(true));
+    void loadFaceModels()
+      .then(() => {
+        setModelsReady(true);
+        void warmupFaceModels();
+      })
+      .catch((err) => {
+        setResultMsg({
+          kind: "err",
+          title: "Face model failed to load",
+          subtitle:
+            err instanceof Error
+              ? err.message
+              : "Check your connection and refresh the page.",
+        });
+      });
     return () => stopCamera();
   }, [fetchLocation, profile, stopCamera]);
 
@@ -197,7 +222,10 @@ export default function RemoteCheckInPage() {
       // Always capture a brand-new live GPS reading right at the moment of check-in (no cached/manual location)
       let liveLocation: GeoLocationData;
       try {
-        liveLocation = await captureCurrentLocation({ freshOnly: true });
+        liveLocation = await captureCurrentLocation({
+          freshOnly: true,
+          maxAccuracyMeters: 500,
+        });
         setLocation(liveLocation);
         setLocationError(null);
       } catch (locErr) {
@@ -215,8 +243,24 @@ export default function RemoteCheckInPage() {
         return;
       }
 
-      const frame1 = await detectSingleFaceDescriptor(videoRef.current);
-      if (!frame1) {
+      const luma = estimateVideoBrightness(videoRef.current);
+      setLowLight(luma < 52);
+
+      const burst = await captureVerifiedFaceBurst(videoRef.current, {
+        maxFrames: 4,
+        intervalMs: 220,
+      });
+
+      if (burst.status === "timeout") {
+        setResultMsg({
+          kind: "err",
+          title: "Camera verification timed out",
+          subtitle: "Hold steady in good lighting and try again.",
+        });
+        return;
+      }
+
+      if (burst.status === "no_face") {
         setResultMsg({
           kind: "err",
           title: "No face detected",
@@ -225,11 +269,7 @@ export default function RemoteCheckInPage() {
         return;
       }
 
-      // Brief 420ms second frame for basic anti-spoofing liveness check
-      await new Promise((r) => window.setTimeout(r, 420));
-      if (!videoRef.current) return;
-      const frame2 = await detectSingleFaceDescriptor(videoRef.current);
-      if (!frame2) {
+      if (burst.status === "lost_face") {
         setResultMsg({
           kind: "err",
           title: "Face lost during verification",
@@ -238,18 +278,17 @@ export default function RemoteCheckInPage() {
         return;
       }
 
-      const liveness = checkBasicLiveness(frame1, frame2);
-      if (!liveness.live) {
+      if (burst.status === "liveness_failed") {
         setResultMsg({
           kind: "err",
           title: "Liveness check failed",
-          subtitle: liveness.reason,
+          subtitle: burst.reason,
         });
         return;
       }
 
-      const match = matchEmployeeFace(frame2.descriptor, [linkedEmployee]);
-      if (!match.matched) {
+      const match = matchEmployeeFace(burst.sample.descriptor, [linkedEmployee]);
+      if (match.ambiguous || !match.matched) {
         setResultMsg({
           kind: "err",
           title: "Face does not match your account",
@@ -306,33 +345,54 @@ export default function RemoteCheckInPage() {
   return (
     <div className="animate-vf-in mx-auto max-w-xl space-y-6">
       <div>
-        <h1 className="text-xl font-bold text-gray-900">Remote Check-In</h1>
-        <p className="text-sm text-gray-500">
-          {profile.full_name} · Live GPS verified.
+        <p className="vf-eyebrow">Live GPS Verification</p>
+        <h1 className="font-display mt-1 text-3xl font-medium tracking-tight text-ink">
+          Remote Check-In
+        </h1>
+        <p className="mt-0.5 text-sm text-ink-muted">
+          {profile.full_name} · Field &amp; off-site attendance recorded
+          directly with live GPS.
         </p>
       </div>
 
       {!loadingEmployee && !linkedEmployee && (
-        <p className="border-l-2 border-red-600 pl-3 text-xs text-red-700">
+        <p
+          role="alert"
+          className="rounded-xl border border-danger/25 bg-red-50/70 px-4 py-2.5 text-xs font-medium text-danger"
+        >
           No face profile linked to <strong>{profile.email}</strong> yet. Ask an
           Admin to register your face first.
         </p>
       )}
 
-      {/* Location & Reason */}
-      <div className="space-y-3 border-y border-gray-200 py-4">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5 text-xs font-medium text-gray-800">
-            <MapPin className="h-4 w-4 text-green-600" />
+      {/* Location Accuracy Meter & Reason */}
+      <div className="vf-card space-y-4 p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-xs font-medium text-ink">
+            <MapPin className="h-4 w-4 shrink-0 text-moss" />
             {location ? (
-              <span>
-                {location.label}{" "}
-                <span className="text-gray-400">(±{location.accuracy}m)</span>
-              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <span>{location.label}</span>
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                    location.accuracy <= 50
+                      ? "bg-forest/10 text-forest"
+                      : location.accuracy <= 250
+                      ? "bg-gold/15 text-[#8a6518]"
+                      : "bg-red-50 text-danger"
+                  }`}
+                >
+                  {location.accuracy <= 50
+                    ? `Excellent ±${location.accuracy}m`
+                    : location.accuracy <= 250
+                    ? `Fair ±${location.accuracy}m`
+                    : `Weak ±${location.accuracy}m`}
+                </span>
+              </div>
             ) : locationError ? (
-              <span className="text-red-600">{locationError}</span>
+              <span className="text-danger">{locationError}</span>
             ) : (
-              <span className="text-gray-500">Detecting GPS location...</span>
+              <span className="text-ink-muted">Detecting GPS location...</span>
             )}
           </div>
 
@@ -342,7 +402,7 @@ export default function RemoteCheckInPage() {
                 href={buildGoogleMapsUrl(location.latitude, location.longitude)}
                 target="_blank"
                 rel="noreferrer"
-                className="inline-flex items-center gap-1 text-green-700 hover:underline"
+                className="inline-flex items-center gap-1 font-semibold text-moss hover:underline"
               >
                 Map <ExternalLink className="h-3 w-3" />
               </a>
@@ -351,7 +411,7 @@ export default function RemoteCheckInPage() {
               type="button"
               disabled={locating}
               onClick={() => void fetchLocation()}
-              className="inline-flex items-center gap-1 text-gray-600 hover:text-gray-900"
+              className="inline-flex items-center gap-1 font-medium text-ink-soft hover:text-ink"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${locating ? "animate-spin" : ""}`} />
               Refresh
@@ -359,38 +419,44 @@ export default function RemoteCheckInPage() {
           </div>
         </div>
 
-        <input
-          value={reason}
-          onChange={(e) => setReason(e.target.value)}
-          placeholder="Reason (e.g., Field milk collection, off-site visit)"
-          className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-green-600 focus:outline-none"
-        />
+        <div>
+          <label htmlFor="remote-reason" className="sr-only">
+            Reason for remote check-in
+          </label>
+          <input
+            id="remote-reason"
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+            placeholder="Reason (e.g., Field milk collection, off-site visit)"
+            className="vf-input"
+          />
+        </div>
       </div>
 
       {/* Camera Verification — Locked until Live GPS is Active */}
       {!location ? (
-        <div className="space-y-3 border-b border-gray-200 pb-6 text-center">
-          <p className="text-sm font-medium text-gray-900">
+        <div className="vf-card space-y-3 p-6 text-center">
+          <p className="text-sm font-semibold text-ink">
             GPS Location Required
           </p>
-          <p className="text-xs text-gray-500">
+          <p className="text-xs text-ink-muted">
             Enable device GPS to check in.
           </p>
           <button
             type="button"
             disabled={locating}
             onClick={() => void fetchLocation()}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-green-600 px-4 py-2 text-xs font-medium text-white hover:bg-green-700 disabled:opacity-50"
+            className="vf-btn-primary"
           >
             <MapPin className="h-3.5 w-3.5" />
             {locating ? "Detecting Live GPS..." : "Allow & Detect Live GPS"}
           </button>
         </div>
       ) : (
-        <div className="space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 text-xs text-gray-700">
-              <Video className="h-4 w-4 text-green-600" />
+        <div className="vf-card space-y-3 p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-xs text-ink">
+              <Video className="h-4 w-4 text-moss" />
               <select
                 aria-label="Select preferred camera"
                 value={selectedDeviceId}
@@ -416,7 +482,7 @@ export default function RemoteCheckInPage() {
               <button
                 type="button"
                 onClick={() => void startCamera()}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-800 hover:bg-gray-50"
+                className="vf-btn-ghost"
               >
                 <Camera className="h-3.5 w-3.5" />
                 Start Camera
@@ -425,14 +491,21 @@ export default function RemoteCheckInPage() {
               <button
                 type="button"
                 onClick={stopCamera}
-                className="text-xs text-gray-500 hover:text-gray-900"
+                className="text-xs font-medium text-ink-muted hover:text-ink"
               >
                 Stop Camera
               </button>
             )}
           </div>
 
-          <div className="relative aspect-[4/3] overflow-hidden rounded-xl bg-gray-950">
+          {lowLight && cameraActive && (
+            <div className="flex items-center gap-2 rounded-xl border border-gold/40 bg-gold/10 px-3.5 py-2 text-xs font-medium text-[#7c5b14]">
+              <SunMedium className="h-4 w-4 shrink-0" />
+              <span>Low light detected — face a brighter light for faster verification.</span>
+            </div>
+          )}
+
+          <div className="relative aspect-[4/3] overflow-hidden rounded-2xl border border-line bg-forest-deep">
             <video
               ref={videoRef}
               playsInline
@@ -440,7 +513,7 @@ export default function RemoteCheckInPage() {
               className="h-full w-full scale-x-[-1] object-cover"
             />
             {!cameraActive && (
-              <div className="absolute inset-0 flex items-center justify-center text-xs text-gray-400">
+              <div className="absolute inset-0 flex items-center justify-center text-xs text-cream/70">
                 Start camera to verify your face
               </div>
             )}
@@ -462,7 +535,7 @@ export default function RemoteCheckInPage() {
               verifying
             }
             onClick={() => void handleVerifyAndCheckIn()}
-            className="flex w-full items-center justify-center gap-2 rounded-lg bg-green-600 py-2.5 text-sm font-medium text-white hover:bg-green-700 disabled:opacity-50"
+            className="vf-btn-primary w-full"
           >
             <ScanFace className="h-4 w-4" />
             {verifying ? "Verifying..." : "Verify & Check In"}
@@ -472,15 +545,16 @@ export default function RemoteCheckInPage() {
 
       {resultMsg && (
         <div
-          className={`border-l-2 pl-3 text-sm ${
+          role={resultMsg.kind === "err" ? "alert" : "status"}
+          className={`rounded-xl border px-4 py-3 text-sm ${
             resultMsg.kind === "ok"
-              ? "border-green-600 text-gray-900"
-              : "border-red-600 text-red-700"
+              ? "border-moss/25 bg-white text-ink shadow-sm"
+              : "border-danger/25 bg-red-50/80 text-danger"
           }`}
         >
           <p className="font-semibold">{resultMsg.title}</p>
           {resultMsg.subtitle && (
-            <p className="text-xs text-gray-500">{resultMsg.subtitle}</p>
+            <p className="text-xs text-ink-muted">{resultMsg.subtitle}</p>
           )}
         </div>
       )}
