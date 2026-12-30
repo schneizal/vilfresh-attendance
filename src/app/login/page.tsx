@@ -27,13 +27,7 @@ import { getIstGreeting } from "@/lib/timeUtils";
 
 type LoginTab = "signin" | "request" | "kiosk";
 
-const DEPARTMENTS = [
-  "Delivery / VillagePreneur",
-  "Collection Hub",
-  "Dairy Processing & Packing",
-  "Quality & Cold Chain",
-  "Office & Admin",
-];
+const HUB_LOCATIONS = ["Corporate Office", "Milk Unit"] as const;
 
 function GoogleIcon() {
   return (
@@ -85,10 +79,11 @@ export default function LoginPage() {
   const [password, setPassword] = useState("");
   const [fullName, setFullName] = useState("");
   const [phone, setPhone] = useState("");
-  const [department, setDepartment] = useState(DEPARTMENTS[0]);
-  const [hub, setHub] = useState("");
+  const [hub, setHub] = useState<string>(HUB_LOCATIONS[0]);
   const [kioskPin, setKioskPin] = useState("");
   const [forgotMode, setForgotMode] = useState(false);
+  const [showEmailSignIn, setShowEmailSignIn] = useState(false);
+  const [showEmailRegister, setShowEmailRegister] = useState(false);
   const [regStep, setRegStep] = useState<1 | 2>(1);
   const [showOptionalFields, setShowOptionalFields] = useState(false);
   const [requestScan, setRequestScan] =
@@ -146,7 +141,15 @@ export default function LoginPage() {
       await signInWithEmailPassword(email, password);
       await refreshAuth();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Invalid email or password.");
+      const msg =
+        err instanceof Error ? err.message : "Invalid email or password.";
+      if (msg.toLowerCase().includes("invalid login credentials")) {
+        setError(
+          "Invalid email or password. If you signed up with Google or forgot your password, tap Continue with Google above or use Forgot password."
+        );
+      } else {
+        setError(msg);
+      }
     } finally {
       setBusy(false);
     }
@@ -160,7 +163,6 @@ export default function LoginPage() {
     try {
       const res = await signUpWithEmailPassword(email, password, fullName, {
         phone,
-        department,
         hub,
       });
 
@@ -178,7 +180,6 @@ export default function LoginPage() {
         await submitAccountForApproval({
           full_name: fullName,
           phone,
-          department,
           hub,
           avatar_path: avatarPath,
           face_descriptors: requestScan?.descriptors ?? null,
@@ -202,11 +203,17 @@ export default function LoginPage() {
           : "Verification link sent to your email. Confirm it, then sign in to complete your approval request."
       );
     } catch (err) {
-      setError(
+      const msg =
         err instanceof Error
           ? err.message
-          : "Could not submit account request. Please try again."
-      );
+          : "Could not submit account request. Please try again.";
+      if (msg.toLowerCase().includes("already registered")) {
+        setError(
+          "This email already has an account — tap Continue with Google or Sign In instead."
+        );
+      } else {
+        setError(msg);
+      }
     } finally {
       setBusy(false);
     }
@@ -540,6 +547,8 @@ export default function LoginPage() {
                 onClick={() => {
                   setTab(key);
                   setRegStep(1);
+                  setShowEmailSignIn(false);
+                  setShowEmailRegister(false);
                   setError(null);
                   setInfo(null);
                 }}
@@ -614,14 +623,24 @@ export default function LoginPage() {
                 </form>
               ) : (
                 <>
-                  <button
-                    type="button"
-                    onClick={() => void handleGoogleSignIn()}
-                    className="vf-btn-ghost min-h-[44px] w-full text-sm font-semibold"
-                  >
-                    <GoogleIcon />
-                    Continue with Google
-                  </button>
+                  <div className="space-y-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleGoogleSignIn()}
+                      className="vf-btn-primary min-h-[48px] w-full text-sm font-semibold"
+                    >
+                      <span className="flex h-6 w-6 items-center justify-center rounded-full bg-white">
+                        <GoogleIcon />
+                      </span>
+                      <span>Continue with Google</span>
+                      <span className="rounded-full bg-white/20 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-gold-light">
+                        Recommended
+                      </span>
+                    </button>
+                    <p className="text-center text-xs text-ink-muted">
+                      Fastest way to sign in — no password needed.
+                    </p>
+                  </div>
 
                   <div className="flex items-center gap-3 text-[11px] font-medium uppercase tracking-widest text-ink-muted">
                     <div className="h-px flex-1 bg-line" />
@@ -629,66 +648,80 @@ export default function LoginPage() {
                     <div className="h-px flex-1 bg-line" />
                   </div>
 
-                  <form onSubmit={handleSignIn} className="space-y-4">
-                    <div>
-                      <label
-                        htmlFor="signin-email"
-                        className="mb-1.5 block text-xs font-semibold text-ink-soft"
-                      >
-                        Email
-                      </label>
-                      <input
-                        id="signin-email"
-                        type="email"
-                        autoComplete="email"
-                        required
-                        value={email}
-                        onChange={(e) => setEmail(e.target.value)}
-                        placeholder="name@vilfresh.in"
-                        className="vf-input"
-                      />
-                    </div>
-
-                    <div>
-                      <div className="mb-1.5 flex items-center justify-between gap-2">
-                        <label
-                          htmlFor="signin-password"
-                          className="text-xs font-semibold text-ink-soft"
-                        >
-                          Password
-                        </label>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setForgotMode(true);
-                            setError(null);
-                            setInfo(null);
-                          }}
-                          className="inline-flex min-h-[36px] items-center text-xs font-semibold text-moss hover:underline"
-                        >
-                          Forgot password?
-                        </button>
-                      </div>
-                      <input
-                        id="signin-password"
-                        type="password"
-                        autoComplete="current-password"
-                        required
-                        value={password}
-                        onChange={(e) => setPassword(e.target.value)}
-                        placeholder="••••••••"
-                        className="vf-input"
-                      />
-                    </div>
-
+                  {!showEmailSignIn ? (
                     <button
-                      type="submit"
-                      disabled={busy}
-                      className="vf-btn-primary w-full"
+                      type="button"
+                      onClick={() => {
+                        setShowEmailSignIn(true);
+                        setError(null);
+                        setInfo(null);
+                      }}
+                      className="vf-btn-ghost min-h-[44px] w-full text-xs font-semibold text-ink-soft"
                     >
-                      {busy ? "Signing in..." : "Sign In"}
+                      Use email &amp; password instead
                     </button>
-                  </form>
+                  ) : (
+                    <form onSubmit={handleSignIn} className="space-y-4">
+                      <div>
+                        <label
+                          htmlFor="signin-email"
+                          className="mb-1.5 block text-xs font-semibold text-ink-soft"
+                        >
+                          Email
+                        </label>
+                        <input
+                          id="signin-email"
+                          type="email"
+                          autoComplete="email"
+                          required
+                          value={email}
+                          onChange={(e) => setEmail(e.target.value)}
+                          placeholder="name@vilfresh.in"
+                          className="vf-input"
+                        />
+                      </div>
+
+                      <div>
+                        <div className="mb-1.5 flex items-center justify-between gap-2">
+                          <label
+                            htmlFor="signin-password"
+                            className="text-xs font-semibold text-ink-soft"
+                          >
+                            Password
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setForgotMode(true);
+                              setError(null);
+                              setInfo(null);
+                            }}
+                            className="inline-flex min-h-[36px] items-center text-xs font-semibold text-moss hover:underline"
+                          >
+                            Forgot password?
+                          </button>
+                        </div>
+                        <input
+                          id="signin-password"
+                          type="password"
+                          autoComplete="current-password"
+                          required
+                          value={password}
+                          onChange={(e) => setPassword(e.target.value)}
+                          placeholder="••••••••"
+                          className="vf-input"
+                        />
+                      </div>
+
+                      <button
+                        type="submit"
+                        disabled={busy}
+                        className="vf-btn-ghost min-h-[44px] w-full text-sm font-semibold"
+                      >
+                        {busy ? "Signing in..." : "Sign In with Email"}
+                      </button>
+                    </form>
+                  )}
                 </>
               )}
             </div>
@@ -721,14 +754,24 @@ export default function LoginPage() {
 
               {regStep === 1 ? (
                 <div className="space-y-3.5">
-                  <button
-                    type="button"
-                    onClick={() => void handleGoogleSignIn()}
-                    className="vf-btn-ghost min-h-[44px] w-full text-sm font-semibold"
-                  >
-                    <GoogleIcon />
-                    Continue with Google
-                  </button>
+                  <div className="space-y-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleGoogleSignIn()}
+                      className="vf-btn-primary min-h-[48px] w-full text-sm font-semibold"
+                    >
+                      <span className="flex h-6 w-6 items-center justify-center rounded-full bg-white">
+                        <GoogleIcon />
+                      </span>
+                      <span>Continue with Google</span>
+                      <span className="rounded-full bg-white/20 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-gold-light">
+                        Recommended
+                      </span>
+                    </button>
+                    <p className="text-center text-xs text-ink-muted">
+                      No password needed — takes you straight to Face Scan.
+                    </p>
+                  </div>
 
                   <div className="flex items-center gap-3 text-[11px] font-medium uppercase tracking-widest text-ink-muted">
                     <div className="h-px flex-1 bg-line" />
@@ -736,149 +779,150 @@ export default function LoginPage() {
                     <div className="h-px flex-1 bg-line" />
                   </div>
 
-                  <div>
-                    <label
-                      htmlFor="req-fullname"
-                      className="mb-1 block text-xs font-semibold text-ink-soft"
+                  {!showEmailRegister ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowEmailRegister(true);
+                        setError(null);
+                        setInfo(null);
+                      }}
+                      className="vf-btn-ghost min-h-[44px] w-full text-xs font-semibold text-ink-soft"
                     >
-                      Full Name
-                    </label>
-                    <input
-                      id="req-fullname"
-                      required
-                      value={fullName}
-                      onChange={(e) => setFullName(e.target.value)}
-                      placeholder="Ramesh Kumar"
-                      className="vf-input"
-                    />
-                  </div>
-                  <div>
-                    <label
-                      htmlFor="req-email"
-                      className="mb-1 block text-xs font-semibold text-ink-soft"
-                    >
-                      Email Address
-                    </label>
-                    <input
-                      id="req-email"
-                      type="email"
-                      required
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      placeholder="ramesh@gmail.com"
-                      className="vf-input"
-                    />
-                  </div>
-                  <div>
-                    <label
-                      htmlFor="req-password"
-                      className="mb-1 block text-xs font-semibold text-ink-soft"
-                    >
-                      Password
-                    </label>
-                    <input
-                      id="req-password"
-                      type="password"
-                      required
-                      minLength={6}
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      placeholder="At least 6 characters"
-                      className="vf-input"
-                    />
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => setShowOptionalFields((prev) => !prev)}
-                    className="text-xs font-semibold text-moss hover:underline"
-                  >
-                    {showOptionalFields
-                      ? "Hide optional details"
-                      : "Add phone, department or hub (optional)"}
-                  </button>
-
-                  {showOptionalFields && (
-                    <div className="grid gap-3 rounded-xl border border-line bg-cream/40 p-3.5 sm:grid-cols-2">
+                      Don&apos;t have Google? Register with email
+                    </button>
+                  ) : (
+                    <div className="space-y-3.5">
                       <div>
                         <label
-                          htmlFor="req-phone"
+                          htmlFor="req-fullname"
                           className="mb-1 block text-xs font-semibold text-ink-soft"
                         >
-                          Phone
+                          Full Name
                         </label>
                         <input
-                          id="req-phone"
-                          type="tel"
-                          value={phone}
-                          onChange={(e) => setPhone(e.target.value)}
-                          placeholder="+91 98765 43210"
+                          id="req-fullname"
+                          required
+                          value={fullName}
+                          onChange={(e) => setFullName(e.target.value)}
+                          placeholder="Ramesh Kumar"
                           className="vf-input"
                         />
                       </div>
                       <div>
                         <label
-                          htmlFor="req-hub"
+                          htmlFor="req-email"
                           className="mb-1 block text-xs font-semibold text-ink-soft"
                         >
-                          Hub
+                          Email Address
                         </label>
                         <input
-                          id="req-hub"
-                          value={hub}
-                          onChange={(e) => setHub(e.target.value)}
-                          placeholder="Coimbatore Central"
+                          id="req-email"
+                          type="email"
+                          required
+                          value={email}
+                          onChange={(e) => setEmail(e.target.value)}
+                          placeholder="ramesh@gmail.com"
                           className="vf-input"
                         />
                       </div>
-                      <div className="sm:col-span-2">
+                      <div>
                         <label
-                          htmlFor="req-department"
+                          htmlFor="req-password"
                           className="mb-1 block text-xs font-semibold text-ink-soft"
                         >
-                          Department
+                          Password
                         </label>
-                        <select
-                          id="req-department"
-                          value={department}
-                          onChange={(e) => setDepartment(e.target.value)}
+                        <input
+                          id="req-password"
+                          type="password"
+                          required
+                          minLength={6}
+                          value={password}
+                          onChange={(e) => setPassword(e.target.value)}
+                          placeholder="At least 6 characters"
                           className="vf-input"
-                        >
-                          {DEPARTMENTS.map((d) => (
-                            <option key={d} value={d}>
-                              {d}
-                            </option>
-                          ))}
-                        </select>
+                        />
                       </div>
+
+                      <button
+                        type="button"
+                        onClick={() => setShowOptionalFields((prev) => !prev)}
+                        className="text-xs font-semibold text-moss hover:underline"
+                      >
+                        {showOptionalFields
+                          ? "Hide optional details"
+                          : "Add phone or hub (optional)"}
+                      </button>
+
+                      {showOptionalFields && (
+                        <div className="grid gap-3 rounded-xl border border-line bg-cream/40 p-3.5 sm:grid-cols-2">
+                          <div>
+                            <label
+                              htmlFor="req-phone"
+                              className="mb-1 block text-xs font-semibold text-ink-soft"
+                            >
+                              Phone
+                            </label>
+                            <input
+                              id="req-phone"
+                              type="tel"
+                              value={phone}
+                              onChange={(e) => setPhone(e.target.value)}
+                              placeholder="+91 98765 43210"
+                              className="vf-input"
+                            />
+                          </div>
+                          <div>
+                            <label
+                              htmlFor="req-hub"
+                              className="mb-1 block text-xs font-semibold text-ink-soft"
+                            >
+                              Hub Location
+                            </label>
+                            <select
+                              id="req-hub"
+                              value={hub}
+                              onChange={(e) => setHub(e.target.value)}
+                              className="vf-input"
+                            >
+                              {HUB_LOCATIONS.map((h) => (
+                                <option key={h} value={h}>
+                                  {h}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        </div>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setError(null);
+                          if (!fullName.trim()) {
+                            setError("Please enter your full name.");
+                            return;
+                          }
+                          if (
+                            !email.trim() ||
+                            !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())
+                          ) {
+                            setError("Please enter a valid email address.");
+                            return;
+                          }
+                          if (password.length < 6) {
+                            setError("Password must be at least 6 characters.");
+                            return;
+                          }
+                          setRegStep(2);
+                        }}
+                        className="vf-btn-ghost min-h-[44px] w-full text-sm font-semibold"
+                      >
+                        Next: Scan Face →
+                      </button>
                     </div>
                   )}
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setError(null);
-                      if (!fullName.trim()) {
-                        setError("Please enter your full name.");
-                        return;
-                      }
-                      if (
-                        !email.trim() ||
-                        !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())
-                      ) {
-                        setError("Please enter a valid email address.");
-                        return;
-                      }
-                      if (password.length < 6) {
-                        setError("Password must be at least 6 characters.");
-                        return;
-                      }
-                      setRegStep(2);
-                    }}
-                    className="vf-btn-primary w-full"
-                  >
-                    Next: Scan Face →
-                  </button>
                 </div>
               ) : (
                 <div className="space-y-4">
