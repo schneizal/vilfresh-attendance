@@ -7,7 +7,7 @@ interface CreateAccountBody {
   full_name?: string;
   email?: string;
   password?: string;
-  role?: "admin" | "employee";
+  role?: "owner" | "admin" | "employee";
 }
 
 export async function POST(request: Request) {
@@ -75,8 +75,12 @@ export async function POST(request: Request) {
     const fullName = (body.full_name || "").trim();
     const email = (body.email || "").trim().toLowerCase();
     const password = (body.password || "").trim();
-    const role: "admin" | "employee" =
-      body.role === "admin" ? "admin" : "employee";
+    const role: "owner" | "admin" | "employee" =
+      body.role === "owner"
+        ? "owner"
+        : body.role === "admin"
+        ? "admin"
+        : "employee";
 
     if (!fullName || !email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       return NextResponse.json(
@@ -85,9 +89,12 @@ export async function POST(request: Request) {
       );
     }
 
-    if (role === "admin" && callerRole !== "owner") {
+    if ((role === "owner" || role === "admin") && callerRole !== "owner") {
       return NextResponse.json(
-        { ok: false, error: "Only the Owner can create Administrator accounts." },
+        {
+          ok: false,
+          error: "Only an Owner can create Owner or Administrator accounts.",
+        },
         { status: 403 }
       );
     }

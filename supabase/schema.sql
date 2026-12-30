@@ -45,15 +45,11 @@ create table if not exists public.profiles (
   created_at timestamptz not null default now()
 );
 
-create unique index if not exists idx_one_active_owner
-  on public.profiles (role)
-  where role = 'owner' and is_active = true;
-
 create table if not exists public.account_invites (
   id uuid primary key default gen_random_uuid(),
   email text not null unique,
   full_name text not null,
-  role text not null default 'employee' check (role in ('admin', 'employee')),
+  role text not null default 'employee' check (role in ('owner', 'admin', 'employee')),
   employee_id uuid references public.employees(id),
   invited_by uuid references auth.users(id),
   accepted_at timestamptz,
@@ -580,12 +576,12 @@ begin
     raise exception 'Decision must be approve or reject.';
   end if;
 
-  if p_decision = 'approve' and p_role not in ('admin', 'employee') then
-    raise exception 'Role must be admin or employee.';
+  if p_decision = 'approve' and p_role not in ('owner', 'admin', 'employee') then
+    raise exception 'Role must be owner, admin, or employee.';
   end if;
 
-  if p_decision = 'approve' and p_role = 'admin' and v_actor_role <> 'owner' then
-    raise exception 'Only the Owner can approve an account as Administrator.';
+  if p_decision = 'approve' and p_role in ('owner', 'admin') and v_actor_role <> 'owner' then
+    raise exception 'Only an Owner can approve an account as Owner or Administrator.';
   end if;
 
   select email into v_actor_email from public.profiles where id = v_actor;
@@ -594,7 +590,7 @@ begin
     raise exception 'Account request not found.';
   end if;
   if v_target.role = 'owner' then
-    raise exception 'Cannot modify the Owner account.';
+    raise exception 'Cannot modify an Owner account from requests.';
   end if;
 
   if p_decision = 'approve' then
@@ -704,12 +700,13 @@ declare
   v_actor uuid := auth.uid();
   v_actor_email text;
   v_target public.profiles;
+  v_action text;
 begin
   if public.get_my_role() <> 'owner' then
-    raise exception 'Only the Owner can change user roles.';
+    raise exception 'Only an Owner can change user roles.';
   end if;
-  if p_new_role not in ('admin', 'employee') then
-    raise exception 'Role must be admin or employee.';
+  if p_new_role not in ('owner', 'admin', 'employee') then
+    raise exception 'Role must be owner, admin, or employee.';
   end if;
 
   select email into v_actor_email from public.profiles where id = v_actor;
@@ -717,9 +714,25 @@ begin
   if not found then
     raise exception 'Account not found.';
   end if;
-  if v_target.role = 'owner' then
-    raise exception 'Cannot change the Owner role.';
+  if v_target.id = v_actor then
+    raise exception 'You cannot change your own role.';
   end if;
+
+  if v_target.role = 'owner' and p_new_role <> 'owner' then
+    if (
+      select count(*) from public.profiles
+      where role = 'owner' and is_active = true and id <> p_target_profile_id
+    ) < 1 then
+      raise exception 'Cannot demote the last active Owner account.';
+    end if;
+  end if;
+
+  v_action := case
+    when p_new_role = 'owner' then 'promote_owner'
+    when v_target.role = 'owner' then 'demote_owner'
+    when p_new_role = 'admin' then 'promote_admin'
+    else 'demote_admin'
+  end;
 
   update public.profiles
   set role = p_new_role
@@ -728,9 +741,7 @@ begin
 
   insert into public.audit_logs (actor_id, actor_email, action, target_label, details)
   values (
-    v_actor, v_actor_email,
-    case when p_new_role = 'admin' then 'promote_admin' else 'demote_admin' end,
-    v_target.email,
+    v_actor, v_actor_email, v_action, v_target.email,
     jsonb_build_object('new_role', p_new_role, 'full_name', v_target.full_name)
   );
 
@@ -750,7 +761,7 @@ declare
   v_target public.profiles;
 begin
   if public.get_my_role() <> 'owner' then
-    raise exception 'Only the Owner can remove accounts.';
+    raise exception 'Only an Owner can remove accounts.';
   end if;
 
   select email into v_actor_email from public.profiles where id = v_actor;
@@ -758,8 +769,16 @@ begin
   if not found then
     raise exception 'Account not found.';
   end if;
+  if v_target.id = v_actor then
+    raise exception 'You cannot remove your own active Owner account. Sign in as another Owner to remove this account.';
+  end if;
   if v_target.role = 'owner' then
-    raise exception 'Cannot deactivate the Owner account.';
+    if (
+      select count(*) from public.profiles
+      where role = 'owner' and is_active = true and id <> p_target_profile_id
+    ) < 1 then
+      raise exception 'Cannot deactivate the last active Owner account.';
+    end if;
   end if;
 
   update public.profiles set is_active = false where id = p_target_profile_id;
@@ -790,15 +809,12 @@ declare
   v_target public.profiles;
 begin
   if public.get_my_role() <> 'owner' then
-    raise exception 'Only the Owner can reactivate accounts.';
+    raise exception 'Only an Owner can reactivate accounts.';
   end if;
 
   select * into v_target from public.profiles where id = p_target_profile_id;
   if not found then
     raise exception 'Account not found.';
-  end if;
-  if v_target.role = 'owner' then
-    raise exception 'Cannot modify the Owner account.';
   end if;
 
   update public.profiles

@@ -168,7 +168,7 @@ export async function submitAccountForApproval(input: {
 export async function staffReviewAccountRequest(
   profileId: string,
   decision: "approve" | "reject",
-  role: "admin" | "employee" = "employee",
+  role: "owner" | "admin" | "employee" = "employee",
   options?: {
     employee_code?: string;
     shift_start?: string;
@@ -203,7 +203,7 @@ export async function staffCreateAccount(input: {
   full_name: string;
   email: string;
   password?: string;
-  role: "admin" | "employee";
+  role: "owner" | "admin" | "employee";
 }): Promise<{ ok: boolean; mode?: string; message?: string; error?: string }> {
   const supabase = requireSupabase();
   const {
@@ -284,7 +284,7 @@ export async function listAccountInvites(): Promise<AccountInvite[]> {
 export async function createAccountInvite(input: {
   email: string;
   full_name: string;
-  role: "admin" | "employee";
+  role: "owner" | "admin" | "employee";
   employee_id?: string | null;
 }): Promise<AccountInvite> {
   const supabase = requireSupabase();
@@ -318,7 +318,7 @@ export async function deleteAccountInvite(id: string): Promise<void> {
 
 export async function ownerSetUserRole(
   profileId: string,
-  newRole: "admin" | "employee"
+  newRole: "owner" | "admin" | "employee"
 ): Promise<UserProfile> {
   const supabase = requireSupabase();
   const { data, error } = await supabase.rpc("owner_set_user_role", {

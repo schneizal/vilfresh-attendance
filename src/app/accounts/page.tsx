@@ -41,7 +41,9 @@ export default function AccountsPage() {
   const [createName, setCreateName] = useState("");
   const [createEmail, setCreateEmail] = useState("");
   const [createPassword, setCreatePassword] = useState("");
-  const [createRole, setCreateRole] = useState<"admin" | "employee">("employee");
+  const [createRole, setCreateRole] = useState<"owner" | "admin" | "employee">(
+    "employee"
+  );
   const [accountSearch, setAccountSearch] = useState("");
   const [avatarUrls, setAvatarUrls] = useState<Record<string, string>>({});
   const [lightboxReq, setLightboxReq] = useState<UserProfile | null>(null);
@@ -64,6 +66,8 @@ export default function AccountsPage() {
   const [reactivateTarget, setReactivateTarget] = useState<UserProfile | null>(
     null
   );
+  const [promoteOwnerTarget, setPromoteOwnerTarget] =
+    useState<UserProfile | null>(null);
   const [dialogBusy, setDialogBusy] = useState(false);
   const [feedback, setFeedback] = useState<{
     type: "ok" | "err";
@@ -273,7 +277,7 @@ export default function AccountsPage() {
 
   const handleRoleToggle = async (
     target: UserProfile,
-    newRole: "admin" | "employee"
+    newRole: "owner" | "admin" | "employee"
   ) => {
     setFeedback(null);
     try {
@@ -288,6 +292,28 @@ export default function AccountsPage() {
         type: "err",
         text: err instanceof Error ? err.message : "Role update failed.",
       });
+    }
+  };
+
+  const handleConfirmPromoteOwner = async () => {
+    if (!promoteOwnerTarget) return;
+    setDialogBusy(true);
+    setFeedback(null);
+    try {
+      await ownerSetUserRole(promoteOwnerTarget.id, "owner");
+      setFeedback({
+        type: "ok",
+        text: `${promoteOwnerTarget.full_name} is now an Owner.`,
+      });
+      setPromoteOwnerTarget(null);
+      await loadAll();
+    } catch (err) {
+      setFeedback({
+        type: "err",
+        text: err instanceof Error ? err.message : "Promotion failed.",
+      });
+    } finally {
+      setDialogBusy(false);
     }
   };
 
@@ -670,12 +696,13 @@ export default function AccountsPage() {
             <select
               value={createRole}
               onChange={(e) =>
-                setCreateRole(e.target.value as "admin" | "employee")
+                setCreateRole(e.target.value as "owner" | "admin" | "employee")
               }
               className="vf-input"
             >
               <option value="employee">Employee</option>
               <option value="admin">Administrator</option>
+              <option value="owner">Owner</option>
             </select>
           ) : (
             <div className="flex items-center rounded-[10px] border border-line bg-cream px-3 py-2 text-sm text-ink-muted">
@@ -748,8 +775,8 @@ export default function AccountsPage() {
                         : "Deactivated"}
                     </td>
                     <td className="py-3 text-right text-xs">
-                      {user.role === "owner" ? (
-                        <span className="text-ink-muted">Owner</span>
+                      {user.id === profile.id ? (
+                        <span className="text-ink-muted">You (Owner)</span>
                       ) : user.approval_status === "rejected" ? (
                         <button
                           type="button"
@@ -773,27 +800,55 @@ export default function AccountsPage() {
                           <span className="text-ink-muted">Removed</span>
                         )
                       ) : isOwner ? (
-                        <div className="inline-flex items-center gap-3">
-                          {user.role === "employee" ? (
+                        <div className="inline-flex flex-wrap items-center justify-end gap-3">
+                          {user.role === "owner" ? (
                             <button
                               type="button"
                               onClick={() =>
                                 void handleRoleToggle(user, "admin")
                               }
-                              className="font-semibold text-forest hover:underline"
+                              className="font-medium text-ink-soft hover:underline"
                             >
                               Make Admin
                             </button>
+                          ) : user.role === "admin" ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => setPromoteOwnerTarget(user)}
+                                className="font-semibold text-forest hover:underline"
+                              >
+                                Make Owner
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void handleRoleToggle(user, "employee")
+                                }
+                                className="font-medium text-ink-soft hover:underline"
+                              >
+                                Remove Admin
+                              </button>
+                            </>
                           ) : (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void handleRoleToggle(user, "employee")
-                              }
-                              className="font-medium text-ink-soft hover:underline"
-                            >
-                              Remove Admin
-                            </button>
+                            <>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void handleRoleToggle(user, "admin")
+                                }
+                                className="font-semibold text-forest hover:underline"
+                              >
+                                Make Admin
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setPromoteOwnerTarget(user)}
+                                className="font-semibold text-moss hover:underline"
+                              >
+                                Make Owner
+                              </button>
+                            </>
                           )}
                           <button
                             type="button"
@@ -902,6 +957,21 @@ export default function AccountsPage() {
         busy={dialogBusy}
         onConfirm={() => void handleConfirmDeactivate()}
         onCancel={() => setDeactivateTarget(null)}
+      />
+
+      <ConfirmDialog
+        open={Boolean(promoteOwnerTarget)}
+        title="Promote to Owner?"
+        description={
+          promoteOwnerTarget
+            ? `Give ${promoteOwnerTarget.full_name} (${promoteOwnerTarget.email}) full Owner privileges? Owners can create/manage other Owners, Admins, policies, and accounts.`
+            : ""
+        }
+        confirmLabel="Promote to Owner"
+        variant="primary"
+        busy={dialogBusy}
+        onConfirm={() => void handleConfirmPromoteOwner()}
+        onCancel={() => setPromoteOwnerTarget(null)}
       />
 
       <ConfirmDialog

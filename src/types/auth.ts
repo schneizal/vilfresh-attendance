@@ -21,7 +21,7 @@ export interface AccountInvite {
   id: string;
   email: string;
   full_name: string;
-  role: "admin" | "employee";
+  role: UserRole;
   employee_id?: string | null;
   invited_by?: string | null;
   accepted_at?: string | null;
