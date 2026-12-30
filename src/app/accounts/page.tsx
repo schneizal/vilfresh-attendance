@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Check, CheckCircle2, SlidersHorizontal, Trash2, X } from "lucide-react";
+import { Check, CheckCircle2, Trash2, X } from "lucide-react";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { EmployeeAvatar } from "@/components/EmployeeAvatar";
 import { PageLoader } from "@/components/PageLoader";
@@ -47,10 +47,6 @@ export default function AccountsPage() {
   const [accountSearch, setAccountSearch] = useState("");
   const [avatarUrls, setAvatarUrls] = useState<Record<string, string>>({});
   const [lightboxReq, setLightboxReq] = useState<UserProfile | null>(null);
-  const [expandedOptionsId, setExpandedOptionsId] = useState<string | null>(
-    null
-  );
-  const [reqCodeMap, setReqCodeMap] = useState<Record<string, string>>({});
   const [reqShiftStartMap, setReqShiftStartMap] = useState<
     Record<string, string>
   >({});
@@ -200,10 +196,18 @@ export default function AccountsPage() {
         }
       }
 
-      const customCode = reqCodeMap[target.id]?.trim();
-      const customStart = reqShiftStartMap[target.id] || "06:00";
-      const customEnd = reqShiftEndMap[target.id] || "14:00";
+      const customStart = reqShiftStartMap[target.id]?.trim() || "";
+      const customEnd = reqShiftEndMap[target.id]?.trim() || "";
       const customExempt = Boolean(reqExemptMap[target.id]);
+
+      if (decision === "approve" && !customExempt && (!customStart || !customEnd)) {
+        setFeedback({
+          type: "err",
+          text: "Please enter both Check-In and Check-Out timings (or select Flexible timing) before approving.",
+        });
+        setReviewingId(null);
+        return;
+      }
 
       await staffReviewAccountRequest(
         target.id,
@@ -211,9 +215,8 @@ export default function AccountsPage() {
         role,
         decision === "approve"
           ? {
-              employee_code: customCode || undefined,
-              shift_start: `${customStart}:00`,
-              shift_end: `${customEnd}:00`,
+              shift_start: customStart ? `${customStart}:00` : "06:00:00",
+              shift_end: customEnd ? `${customEnd}:00` : "14:00:00",
               late_alert_exempt: customExempt,
             }
           : undefined
@@ -223,7 +226,6 @@ export default function AccountsPage() {
         await deleteStoredAvatar(target.requested_avatar_path);
       }
 
-      setExpandedOptionsId((prev) => (prev === target.id ? null : prev));
       setFeedback({
         type: "ok",
         text:
@@ -449,7 +451,11 @@ export default function AccountsPage() {
               const faceCount = Array.isArray(req.requested_face_descriptors)
                 ? req.requested_face_descriptors.length
                 : 0;
-              const isExpanded = expandedOptionsId === req.id;
+              const isFlexible = Boolean(reqExemptMap[req.id]);
+              const shiftStartVal = reqShiftStartMap[req.id] ?? "";
+              const shiftEndVal = reqShiftEndMap[req.id] ?? "";
+              const timingsReady =
+                isFlexible || (Boolean(shiftStartVal) && Boolean(shiftEndVal));
 
               return (
                 <li key={req.id} className="space-y-3 py-3.5">
@@ -499,19 +505,12 @@ export default function AccountsPage() {
                     <div className="flex flex-wrap items-center gap-2 text-xs">
                       <button
                         type="button"
-                        onClick={() =>
-                          setExpandedOptionsId(isExpanded ? null : req.id)
+                        disabled={busyRow || !timingsReady}
+                        title={
+                          !timingsReady
+                            ? "Enter Check-In and Check-Out timings first"
+                            : undefined
                         }
-                        className="vf-btn-ghost min-h-[36px] px-3 py-1.5 text-xs text-ink-soft"
-                        title="Set custom employee code or shift before approving"
-                      >
-                        <SlidersHorizontal className="h-3.5 w-3.5" />
-                        Set Code / Shift
-                      </button>
-
-                      <button
-                        type="button"
-                        disabled={busyRow}
                         onClick={() =>
                           void handleReview(req, "approve", "employee")
                         }
@@ -524,11 +523,16 @@ export default function AccountsPage() {
                       {isOwner && (
                         <button
                           type="button"
-                          disabled={busyRow}
+                          disabled={busyRow || !timingsReady}
+                          title={
+                            !timingsReady
+                              ? "Enter Check-In and Check-Out timings first"
+                              : undefined
+                          }
                           onClick={() =>
                             void handleReview(req, "approve", "admin")
                           }
-                          className="vf-btn-ghost min-h-[36px] px-3 py-1.5 text-xs font-semibold text-forest"
+                          className="vf-btn-ghost min-h-[36px] px-3 py-1.5 text-xs font-semibold text-forest disabled:opacity-50"
                         >
                           Approve as Admin
                         </button>
@@ -546,72 +550,56 @@ export default function AccountsPage() {
                     </div>
                   </div>
 
-                  {isExpanded && (
-                    <div className="grid gap-2.5 rounded-xl border border-line bg-cream/40 p-3.5 text-xs sm:grid-cols-4">
-                      <div>
-                        <label className="mb-1 block text-[11px] font-semibold text-ink-soft">
-                          Employee Code
-                        </label>
-                        <input
-                          value={reqCodeMap[req.id] ?? ""}
-                          onChange={(e) =>
-                            setReqCodeMap((prev) => ({
-                              ...prev,
-                              [req.id]: e.target.value,
-                            }))
-                          }
-                          placeholder="Auto (VF-XXXX)"
-                          className="vf-input py-1.5 text-xs"
-                        />
-                      </div>
-                      <div>
-                        <label className="mb-1 block text-[11px] font-semibold text-ink-soft">
-                          Check-In
-                        </label>
-                        <input
-                          type="time"
-                          value={reqShiftStartMap[req.id] ?? "06:00"}
-                          onChange={(e) =>
-                            setReqShiftStartMap((prev) => ({
-                              ...prev,
-                              [req.id]: e.target.value,
-                            }))
-                          }
-                          className="vf-input py-1.5 text-xs"
-                        />
-                      </div>
-                      <div>
-                        <label className="mb-1 block text-[11px] font-semibold text-ink-soft">
-                          Check-Out
-                        </label>
-                        <input
-                          type="time"
-                          value={reqShiftEndMap[req.id] ?? "14:00"}
-                          onChange={(e) =>
-                            setReqShiftEndMap((prev) => ({
-                              ...prev,
-                              [req.id]: e.target.value,
-                            }))
-                          }
-                          className="vf-input py-1.5 text-xs"
-                        />
-                      </div>
-                      <label className="flex cursor-pointer items-center gap-2 self-end pb-2 text-xs text-ink-soft">
-                        <input
-                          type="checkbox"
-                          checked={Boolean(reqExemptMap[req.id])}
-                          onChange={(e) =>
-                            setReqExemptMap((prev) => ({
-                              ...prev,
-                              [req.id]: e.target.checked,
-                            }))
-                          }
-                          className="h-3.5 w-3.5 rounded accent-forest"
-                        />
-                        <span>Flexible timing</span>
+                  <div className="grid gap-2.5 rounded-xl border border-line bg-cream/40 p-3.5 text-xs sm:grid-cols-3">
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-ink-soft">
+                        Check-In {!isFlexible && <span className="text-danger">*</span>}
                       </label>
+                      <input
+                        type="time"
+                        required={!isFlexible}
+                        value={shiftStartVal}
+                        onChange={(e) =>
+                          setReqShiftStartMap((prev) => ({
+                            ...prev,
+                            [req.id]: e.target.value,
+                          }))
+                        }
+                        className="vf-input py-1.5 text-xs"
+                      />
                     </div>
-                  )}
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-ink-soft">
+                        Check-Out {!isFlexible && <span className="text-danger">*</span>}
+                      </label>
+                      <input
+                        type="time"
+                        required={!isFlexible}
+                        value={shiftEndVal}
+                        onChange={(e) =>
+                          setReqShiftEndMap((prev) => ({
+                            ...prev,
+                            [req.id]: e.target.value,
+                          }))
+                        }
+                        className="vf-input py-1.5 text-xs"
+                      />
+                    </div>
+                    <label className="flex cursor-pointer items-center gap-2 self-end pb-2 text-xs text-ink-soft">
+                      <input
+                        type="checkbox"
+                        checked={isFlexible}
+                        onChange={(e) =>
+                          setReqExemptMap((prev) => ({
+                            ...prev,
+                            [req.id]: e.target.checked,
+                          }))
+                        }
+                        className="h-3.5 w-3.5 rounded accent-forest"
+                      />
+                      <span>Flexible timing</span>
+                    </label>
+                  </div>
                 </li>
               );
             })}
