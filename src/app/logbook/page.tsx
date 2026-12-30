@@ -41,14 +41,15 @@ import {
   sanitizeCsvCell,
   toIstInputHHMM,
 } from "@/lib/timeUtils";
-import type {
-  AttendanceLeave,
-  AttendanceLog,
-  AttendanceStatus,
-  EmployeeLateRecord,
-  ExceptionAttendanceLog,
-  LeaveType,
-  NotificationLog,
+import {
+  HUB_LOCATIONS,
+  type AttendanceLeave,
+  type AttendanceLog,
+  type AttendanceStatus,
+  type EmployeeLateRecord,
+  type ExceptionAttendanceLog,
+  type LeaveType,
+  type NotificationLog,
 } from "@/types/attendance";
 
 type LogbookTab = "normal" | "absent" | "exceptions" | "track_record" | "alerts";
@@ -229,11 +230,11 @@ export default function LogbookPage() {
   }, [loadData, profile]);
 
   const hubOptions = useMemo(() => {
-    const set = new Set<string>();
+    const set = new Set<string>(HUB_LOCATIONS);
     for (const r of lateRecords) {
       if (r.employee.hub_location) set.add(r.employee.hub_location);
     }
-    return Array.from(set).sort();
+    return Array.from(set);
   }, [lateRecords]);
 
   const deptOptions = useMemo(() => {

@@ -51,6 +51,7 @@ import {
 import {
   ALL_WEEKDAYS,
   DEFAULT_WORKING_DAYS,
+  HUB_LOCATIONS,
   type Employee,
   type EmployeeLateRecord,
   type Weekday,
@@ -90,14 +91,6 @@ const ENROLLMENT_STEPS: EnrollmentStep[] = [
   },
 ];
 
-const DEPARTMENTS = [
-  "Delivery / VillagePreneur",
-  "Collection Hub",
-  "Dairy Processing & Packing",
-  "Quality & Cold Chain",
-  "Office & Admin",
-];
-
 function playCaptureChime(finalStep = false) {
   playChimeTone(finalStep ? 880 : 660, 0.18);
 }
@@ -129,12 +122,10 @@ export default function EmployeesPage() {
   const [cameraActive, setCameraActive] = useState(false);
 
   // Registration form
-  const [employeeCode, setEmployeeCode] = useState("");
   const [fullName, setFullName] = useState("");
   const [phone, setPhone] = useState("");
   const [email, setEmail] = useState("");
-  const [department, setDepartment] = useState(DEPARTMENTS[0]);
-  const [hubLocation, setHubLocation] = useState("");
+  const [hubLocation, setHubLocation] = useState<string>(HUB_LOCATIONS[0]);
   const [shiftStart, setShiftStart] = useState("");
   const [shiftEnd, setShiftEnd] = useState("");
   const [workingDays, setWorkingDays] = useState<Weekday[]>([
@@ -147,8 +138,7 @@ export default function EmployeesPage() {
   const [editName, setEditName] = useState("");
   const [editPhone, setEditPhone] = useState("");
   const [editEmail, setEditEmail] = useState("");
-  const [editDept, setEditDept] = useState(DEPARTMENTS[0]);
-  const [editHub, setEditHub] = useState("");
+  const [editHub, setEditHub] = useState<string>(HUB_LOCATIONS[0]);
   const [editStart, setEditStart] = useState("06:00");
   const [editEnd, setEditEnd] = useState("14:00");
   const [editDays, setEditDays] = useState<Weekday[]>([...DEFAULT_WORKING_DAYS]);
@@ -411,12 +401,13 @@ export default function EmployeesPage() {
         // Non-fatal if list check fails
       }
 
+      const generatedCode = `VF-${crypto.randomUUID().slice(0, 6).toUpperCase()}`;
       const created = await createEmployee({
-        employee_code: employeeCode,
+        employee_code: generatedCode,
         full_name: fullName,
         phone,
         email,
-        department,
+        department: "Operations",
         hub_location: hubLocation,
         shift_start: shiftStart ? `${shiftStart}:00` : "06:00:00",
         shift_end: shiftEnd ? `${shiftEnd}:00` : "14:00:00",
@@ -454,11 +445,10 @@ export default function EmployeesPage() {
         }
       }
 
-      setEmployeeCode("");
       setFullName("");
       setPhone("");
       setEmail("");
-      setHubLocation("");
+      setHubLocation(HUB_LOCATIONS[0]);
       setShiftStart("");
       setShiftEnd("");
       setLateAlertExempt(false);
@@ -554,8 +544,7 @@ export default function EmployeesPage() {
     setEditName(rec.employee.full_name);
     setEditPhone(rec.employee.phone || "");
     setEditEmail(rec.employee.email || "");
-    setEditDept(rec.employee.department);
-    setEditHub(rec.employee.hub_location);
+    setEditHub(rec.employee.hub_location || HUB_LOCATIONS[0]);
     setEditStart(rec.employee.shift_start.slice(0, 5));
     setEditEnd(rec.employee.shift_end.slice(0, 5));
     setEditDays([...rec.employee.working_days]);
@@ -578,7 +567,6 @@ export default function EmployeesPage() {
         full_name: editName,
         phone: editPhone || null,
         email: editEmail || null,
-        department: editDept,
         hub_location: editHub,
         shift_start: `${editStart}:00`,
         shift_end: `${editEnd}:00`,
@@ -762,19 +750,6 @@ export default function EmployeesPage() {
           <div className="grid gap-3 sm:grid-cols-2">
             <div>
               <label className="mb-1 block text-xs font-semibold text-ink-soft">
-                Employee Code
-              </label>
-              <input
-                required
-                value={employeeCode}
-                onChange={(e) => setEmployeeCode(e.target.value)}
-                placeholder="VF-102"
-                className="vf-input"
-              />
-            </div>
-
-            <div>
-              <label className="mb-1 block text-xs font-semibold text-ink-soft">
                 Full Name
               </label>
               <input
@@ -814,32 +789,20 @@ export default function EmployeesPage() {
 
             <div>
               <label className="mb-1 block text-xs font-semibold text-ink-soft">
-                Department
-              </label>
-              <select
-                value={department}
-                onChange={(e) => setDepartment(e.target.value)}
-                className="vf-input"
-              >
-                {DEPARTMENTS.map((dept) => (
-                  <option key={dept} value={dept}>
-                    {dept}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className="mb-1 block text-xs font-semibold text-ink-soft">
                 Hub Location
               </label>
-              <input
+              <select
                 required
                 value={hubLocation}
                 onChange={(e) => setHubLocation(e.target.value)}
-                placeholder="Coimbatore Central"
                 className="vf-input"
-              />
+              >
+                {HUB_LOCATIONS.map((hub) => (
+                  <option key={hub} value={hub}>
+                    {hub}
+                  </option>
+                ))}
+              </select>
             </div>
 
             <div>
@@ -1256,24 +1219,20 @@ export default function EmployeesPage() {
                             <label className="mb-1 block text-[11px] font-semibold text-ink-soft">
                               Hub Location
                             </label>
-                            <input
+                            <select
                               value={editHub}
                               onChange={(e) => setEditHub(e.target.value)}
                               className="vf-input py-1.5 text-xs"
-                            />
-                          </div>
-                          <div className="sm:col-span-2">
-                            <label className="mb-1 block text-[11px] font-semibold text-ink-soft">
-                              Department
-                            </label>
-                            <select
-                              value={editDept}
-                              onChange={(e) => setEditDept(e.target.value)}
-                              className="vf-input py-1.5 text-xs"
                             >
-                              {DEPARTMENTS.map((dept) => (
-                                <option key={dept} value={dept}>
-                                  {dept}
+                              {!HUB_LOCATIONS.includes(
+                                editHub as (typeof HUB_LOCATIONS)[number]
+                              ) &&
+                                editHub && (
+                                  <option value={editHub}>{editHub}</option>
+                                )}
+                              {HUB_LOCATIONS.map((hub) => (
+                                <option key={hub} value={hub}>
+                                  {hub}
                                 </option>
                               ))}
                             </select>

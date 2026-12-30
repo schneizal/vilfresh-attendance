@@ -12,13 +12,14 @@ import {
   listKioskPairingCodes,
   revokeKioskDevice,
 } from "@/lib/authService";
+import { HUB_LOCATIONS } from "@/types/attendance";
 import type { KioskDevice, KioskPairingCode } from "@/types/auth";
 
 export default function KiosksManagementPage() {
   const router = useRouter();
   const { loading, profile } = useAuth();
 
-  const [hubName, setHubName] = useState("Coimbatore Central Gate");
+  const [hubName, setHubName] = useState<string>(HUB_LOCATIONS[0]);
   const [exitPin, setExitPin] = useState("4321");
   const [generating, setGenerating] = useState(false);
   const [latestPin, setLatestPin] = useState<KioskPairingCode | null>(null);
@@ -133,15 +134,21 @@ export default function KiosksManagementPage() {
               htmlFor="kiosk-hub-name"
               className="mb-1 block text-xs font-semibold text-ink-soft"
             >
-              Hub / Gate Name
+              Hub Location
             </label>
-            <input
+            <select
               id="kiosk-hub-name"
               required
               value={hubName}
               onChange={(e) => setHubName(e.target.value)}
               className="vf-input"
-            />
+            >
+              {HUB_LOCATIONS.map((hub) => (
+                <option key={hub} value={hub}>
+                  {hub}
+                </option>
+              ))}
+            </select>
           </div>
 
           <div>

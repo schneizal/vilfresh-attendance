@@ -1,5 +1,8 @@
 export type Weekday = "Mon" | "Tue" | "Wed" | "Thu" | "Fri" | "Sat" | "Sun";
 
+export const HUB_LOCATIONS = ["Corporate Office", "Milk Unit"] as const;
+export type HubLocation = (typeof HUB_LOCATIONS)[number];
+
 export const ALL_WEEKDAYS: Weekday[] = [
   "Mon",
   "Tue",

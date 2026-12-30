@@ -175,6 +175,7 @@ export async function staffReviewAccountRequest(
     shift_end?: string;
     working_days?: string[];
     late_alert_exempt?: boolean;
+    hub_location?: string;
   }
 ): Promise<UserProfile> {
   const supabase = requireSupabase();
@@ -194,6 +195,7 @@ export async function staffReviewAccountRequest(
       "Sat",
     ],
     p_late_alert_exempt: Boolean(options?.late_alert_exempt),
+    p_hub_location: options?.hub_location?.trim() || null,
   });
   if (error) throw new Error(error.message);
   return data as UserProfile;

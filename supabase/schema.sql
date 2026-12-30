@@ -17,7 +17,7 @@ create table if not exists public.employees (
   email text,
   phone text,
   department text not null default 'Operations',
-  hub_location text not null default 'Coimbatore Central',
+  hub_location text not null default 'Corporate Office',
   shift_start time not null default '06:00:00',
   shift_end time not null default '14:00:00',
   working_days text[] not null default array['Mon','Tue','Wed','Thu','Fri','Sat'],
@@ -543,6 +543,7 @@ end;
 $$;
 
 drop function if exists public.staff_review_account_request(uuid, text, text);
+drop function if exists public.staff_review_account_request(uuid, text, text, text, time, time, text[], boolean);
 
 create or replace function public.staff_review_account_request(
   p_target_profile_id uuid,
@@ -552,7 +553,8 @@ create or replace function public.staff_review_account_request(
   p_shift_start time default '06:00:00',
   p_shift_end time default '14:00:00',
   p_working_days text[] default array['Mon','Tue','Wed','Thu','Fri','Sat'],
-  p_late_alert_exempt boolean default false
+  p_late_alert_exempt boolean default false,
+  p_hub_location text default null
 )
 returns public.profiles
 language plpgsql
@@ -634,7 +636,11 @@ begin
         v_target.email,
         v_target.requested_phone,
         coalesce(nullif(trim(coalesce(v_target.requested_department, '')), ''), 'Operations'),
-        coalesce(nullif(trim(coalesce(v_target.requested_hub, '')), ''), 'Coimbatore Central'),
+        coalesce(
+          nullif(trim(coalesce(p_hub_location, '')), ''),
+          nullif(trim(coalesce(v_target.requested_hub, '')), ''),
+          'Corporate Office'
+        ),
         coalesce(p_shift_start, '06:00:00'::time),
         coalesce(p_shift_end, '14:00:00'::time),
         coalesce(nullif(p_working_days, '{}'::text[]), array['Mon','Tue','Wed','Thu','Fri','Sat']),
@@ -1730,8 +1736,8 @@ grant execute on function public.claim_invited_profile() to authenticated;
 revoke all on function public.submit_account_for_approval(text, text, text, text, text, jsonb) from public, anon;
 grant execute on function public.submit_account_for_approval(text, text, text, text, text, jsonb) to authenticated;
 
-revoke all on function public.staff_review_account_request(uuid, text, text, text, time, time, text[], boolean) from public, anon;
-grant execute on function public.staff_review_account_request(uuid, text, text, text, time, time, text[], boolean) to authenticated;
+revoke all on function public.staff_review_account_request(uuid, text, text, text, time, time, text[], boolean, text) from public, anon;
+grant execute on function public.staff_review_account_request(uuid, text, text, text, time, time, text[], boolean, text) to authenticated;
 
 revoke all on function public.owner_set_user_role(uuid, text) from public, anon;
 grant execute on function public.owner_set_user_role(uuid, text) to authenticated;

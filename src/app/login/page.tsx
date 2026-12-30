@@ -24,10 +24,9 @@ import {
 } from "@/lib/authService";
 import { dispatchPushAlert } from "@/lib/pushService";
 import { getIstGreeting } from "@/lib/timeUtils";
+import { HUB_LOCATIONS } from "@/types/attendance";
 
 type LoginTab = "signin" | "request" | "kiosk";
-
-const HUB_LOCATIONS = ["Corporate Office", "Milk Unit"] as const;
 
 function GoogleIcon() {
   return (

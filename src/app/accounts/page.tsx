@@ -25,6 +25,7 @@ import {
 } from "@/lib/authService";
 import { findDuplicateEnrolledEmployee } from "@/lib/faceRecognition";
 import { getSupabaseClient } from "@/lib/supabase";
+import { HUB_LOCATIONS } from "@/types/attendance";
 import type { AccountInvite, AuditLog, UserProfile } from "@/types/auth";
 
 export default function AccountsPage() {
@@ -53,6 +54,7 @@ export default function AccountsPage() {
   const [reqShiftEndMap, setReqShiftEndMap] = useState<Record<string, string>>(
     {}
   );
+  const [reqHubMap, setReqHubMap] = useState<Record<string, string>>({});
   const [reqExemptMap, setReqExemptMap] = useState<Record<string, boolean>>({});
   const [busy, setBusy] = useState(false);
   const [reviewingId, setReviewingId] = useState<string | null>(null);
@@ -199,6 +201,14 @@ export default function AccountsPage() {
       const customStart = reqShiftStartMap[target.id]?.trim() || "";
       const customEnd = reqShiftEndMap[target.id]?.trim() || "";
       const customExempt = Boolean(reqExemptMap[target.id]);
+      const customHub =
+        reqHubMap[target.id] ||
+        (target.requested_hub &&
+        HUB_LOCATIONS.includes(
+          target.requested_hub as (typeof HUB_LOCATIONS)[number]
+        )
+          ? target.requested_hub
+          : HUB_LOCATIONS[0]);
 
       if (decision === "approve" && !customExempt && (!customStart || !customEnd)) {
         setFeedback({
@@ -218,6 +228,7 @@ export default function AccountsPage() {
               shift_start: customStart ? `${customStart}:00` : "06:00:00",
               shift_end: customEnd ? `${customEnd}:00` : "14:00:00",
               late_alert_exempt: customExempt,
+              hub_location: customHub,
             }
           : undefined
       );
@@ -550,7 +561,36 @@ export default function AccountsPage() {
                     </div>
                   </div>
 
-                  <div className="grid gap-2.5 rounded-xl border border-line bg-cream/40 p-3.5 text-xs sm:grid-cols-3">
+                  <div className="grid gap-2.5 rounded-xl border border-line bg-cream/40 p-3.5 text-xs sm:grid-cols-4">
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-ink-soft">
+                        Hub Location
+                      </label>
+                      <select
+                        value={
+                          reqHubMap[req.id] ??
+                          (req.requested_hub &&
+                          HUB_LOCATIONS.includes(
+                            req.requested_hub as (typeof HUB_LOCATIONS)[number]
+                          )
+                            ? req.requested_hub
+                            : HUB_LOCATIONS[0])
+                        }
+                        onChange={(e) =>
+                          setReqHubMap((prev) => ({
+                            ...prev,
+                            [req.id]: e.target.value,
+                          }))
+                        }
+                        className="vf-input py-1.5 text-xs"
+                      >
+                        {HUB_LOCATIONS.map((h) => (
+                          <option key={h} value={h}>
+                            {h}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
                     <div>
                       <label className="mb-1 block text-[11px] font-semibold text-ink-soft">
                         Check-In {!isFlexible && <span className="text-danger">*</span>}
