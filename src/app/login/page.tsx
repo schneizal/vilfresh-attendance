@@ -8,7 +8,6 @@ import {
   GuidedFaceEnrollment,
   type GuidedFaceEnrollmentResult,
 } from "@/components/GuidedFaceEnrollment";
-import { PageLoader } from "@/components/PageLoader";
 import { KolamWatermark, VilfreshBrandMark } from "@/components/VilfreshBrandMark";
 import { useAuth } from "@/context/AuthContext";
 import {
@@ -74,6 +73,14 @@ export default function LoginPage() {
   } = useAuth();
 
   const [tab, setTab] = useState<LoginTab>("signin");
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const requested = new URLSearchParams(window.location.search).get("tab");
+    if (requested === "request" || requested === "kiosk" || requested === "signin") {
+      setTab(requested);
+    }
+  }, []);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [fullName, setFullName] = useState("");
@@ -292,10 +299,6 @@ export default function LoginPage() {
       setSavingPendingScan(false);
     }
   };
-
-  if (loading) {
-    return <PageLoader />;
-  }
 
   if (pendingProfile) {
     const hasSubmittedFace =
