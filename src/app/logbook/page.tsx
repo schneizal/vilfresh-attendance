@@ -771,7 +771,7 @@ export default function LogbookPage() {
         log.status,
         log.late_minutes ?? 0,
       ]);
-      downloadCsv(headers, rows, `vilfresh-exceptions-${selectedDate}.csv`);
+      downloadCsv(headers, rows, `vilfresh-remote-${selectedDate}.csv`);
     } else {
       const headers = [
         "Code",
@@ -1057,7 +1057,7 @@ export default function LogbookPage() {
               [
                 ["normal", `Present (${filteredPresentEntries.length})`],
                 ["absent", `Absent (${absentEmployees.length})`],
-                ["exceptions", `Exceptions (${filteredExceptionLogs.length})`],
+                ["exceptions", `Remote (${filteredExceptionLogs.length})`],
                 ["track_record", `Track Record (${filteredLateRecords.length})`],
                 [
                   "alerts",
@@ -1562,7 +1562,7 @@ export default function LogbookPage() {
                       colSpan={5}
                       className="py-10 text-center text-sm text-ink-muted"
                     >
-                      No remote exceptions for {selectedDate}.
+                      No remote check-ins for {selectedDate}.
                     </td>
                   </tr>
                 ) : (
