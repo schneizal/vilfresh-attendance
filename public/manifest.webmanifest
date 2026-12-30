@@ -2,6 +2,7 @@
   "name": "VilFresh Attendance",
   "short_name": "VilFresh",
   "description": "VilFresh Employee Face Recognition Attendance, Kiosk Mode & Online Logbook",
+  "id": "/",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#f3efe4",

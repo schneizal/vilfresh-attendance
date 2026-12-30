@@ -116,6 +116,13 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en" className={`${fraunces.variable} ${workSans.variable}`}>
+      <head>
+        <script
+          dangerouslySetInnerHTML={{
+            __html: `(function(){window.__vfDeferredInstallPrompt=null;window.addEventListener("beforeinstallprompt",function(e){e.preventDefault();window.__vfDeferredInstallPrompt=e;window.dispatchEvent(new CustomEvent("vf-install-prompt-ready"));});window.addEventListener("appinstalled",function(){window.__vfDeferredInstallPrompt=null;window.dispatchEvent(new CustomEvent("vf-app-installed"));});})();`,
+          }}
+        />
+      </head>
       <body className="min-h-screen bg-cream text-ink antialiased">
         <script
           type="application/ld+json"
