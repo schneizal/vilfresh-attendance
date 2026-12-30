@@ -3,7 +3,7 @@ import { SITE_DESCRIPTION } from "@/lib/siteConfig";
 
 export const metadata: Metadata = {
   title: {
-    absolute: "VilFresh Attendance — Sign In & Hub Kiosk Portal",
+    absolute: "VilFresh Attendance Login — Employee & Hub Kiosk Portal",
   },
   description: SITE_DESCRIPTION,
   alternates: {

@@ -469,7 +469,7 @@ export default function LoginPage() {
 
         <div className="relative z-10 space-y-5">
           <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-gold-light">
-            {greeting} · Farm-to-Home Operations
+            {greeting} · Employee Attendance Portal
           </p>
           <h2 className="font-display text-4xl font-medium leading-[1.1] tracking-tight text-white">
             Every hub &amp; route, accounted for before sunrise.

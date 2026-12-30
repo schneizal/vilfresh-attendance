@@ -35,10 +35,19 @@ const jsonLd = {
   "@context": "https://schema.org",
   "@type": "WebApplication",
   name: SITE_NAME,
+  alternateName: [
+    "Attendance VilFresh",
+    "VilFresh Employee Attendance",
+    "VilFresh Staff Attendance Portal",
+  ],
   url: SITE_URL,
   description: SITE_DESCRIPTION,
   applicationCategory: "BusinessApplication",
   operatingSystem: "Web, Android, iOS",
+  audience: {
+    "@type": "BusinessAudience",
+    audienceType: "VilFresh Employees, Hub Administrators, and VillagePreneurs",
+  },
   publisher: {
     "@type": "Organization",
     name: "Laymen Agro Ventures Pvt. Ltd.",
@@ -56,11 +65,13 @@ export const metadata: Metadata = {
   applicationName: SITE_NAME,
   keywords: [
     "VilFresh Attendance",
-    "VilFresh",
-    "Laymen Agro Ventures",
-    "VilFresh employee login",
-    "VilFresh kiosk",
+    "Attendance VilFresh",
+    "VilFresh employee attendance",
+    "VilFresh staff attendance",
+    "VilFresh attendance login",
+    "VilFresh attendance kiosk",
     "VillagePreneur attendance",
+    "Laymen Agro Ventures attendance",
   ],
   alternates: {
     canonical: "/",
@@ -119,7 +130,7 @@ export default function RootLayout({
       <head>
         <script
           dangerouslySetInnerHTML={{
-            __html: `(function(){window.__vfDeferredInstallPrompt=null;window.addEventListener("beforeinstallprompt",function(e){e.preventDefault();window.__vfDeferredInstallPrompt=e;window.dispatchEvent(new CustomEvent("vf-install-prompt-ready"));});window.addEventListener("appinstalled",function(){window.__vfDeferredInstallPrompt=null;window.dispatchEvent(new CustomEvent("vf-app-installed"));});})();`,
+            __html: `(function(){window.__vfDeferredInstallPrompt=null;window.__vfAppInstalled=false;window.addEventListener("beforeinstallprompt",function(e){e.preventDefault();window.__vfDeferredInstallPrompt=e;window.__vfAppInstalled=false;try{localStorage.removeItem("vf-pwa-installed");}catch(err){}window.dispatchEvent(new CustomEvent("vf-install-prompt-ready"));});window.addEventListener("appinstalled",function(){window.__vfDeferredInstallPrompt=null;window.__vfAppInstalled=true;try{localStorage.setItem("vf-pwa-installed","1");}catch(err){}window.dispatchEvent(new CustomEvent("vf-app-installed"));});})();`,
           }}
         />
       </head>

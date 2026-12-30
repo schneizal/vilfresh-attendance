@@ -55,18 +55,18 @@ export default function HomePage() {
           </div>
 
           <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-gold-light">
-            Official Workforce Portal · Farm-to-Home Operations
+            Internal Employee Portal · Staff Attendance System
           </p>
 
           <h1 className="font-display text-3xl font-medium leading-[1.12] tracking-tight text-white sm:text-5xl">
-            VilFresh Attendance &amp; Hub Face Kiosk
+            VilFresh Attendance — Employee Kiosk &amp; Logbook
           </h1>
 
           <p className="text-sm leading-relaxed text-cream/85 sm:text-base">
-            Unified attendance management for VilFresh collection hubs, dairy
-            processing teams, and VillagePreneurs. Built for fast on-device face
-            verification, offline-resilient hub kiosks, and GPS-verified field
-            check-ins in IST.
+            Official employee attendance portal for VilFresh staff, collection
+            hub administrators, and VillagePreneurs. Built for fast on-device
+            face verification, offline-resilient hub kiosks, and GPS-verified
+            staff check-ins in IST.
           </p>
 
           <div className="flex flex-wrap items-center gap-3 pt-2">
