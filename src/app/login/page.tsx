@@ -89,6 +89,8 @@ export default function LoginPage() {
   const [hub, setHub] = useState("");
   const [kioskPin, setKioskPin] = useState("");
   const [forgotMode, setForgotMode] = useState(false);
+  const [regStep, setRegStep] = useState<1 | 2>(1);
+  const [showOptionalFields, setShowOptionalFields] = useState(false);
   const [requestScan, setRequestScan] =
     useState<GuidedFaceEnrollmentResult | null>(null);
   const [pendingScan, setPendingScan] =
@@ -388,14 +390,14 @@ export default function LoginPage() {
           {showEnrollment && (
             <div className="space-y-3 rounded-2xl border border-line bg-cream/40 p-4">
               <div>
-                <p className="text-xs font-semibold text-ink">
+                <p className="vf-eyebrow">
                   {hasSubmittedFace
-                    ? "Retake Face Scan & Verification Photo"
-                    : "Complete Face Scan for 1-Tap Approval"}
+                    ? "Retake Face Scan"
+                    : "Step 2 · Register Your Face"}
                 </p>
                 <p className="mt-0.5 text-[11px] text-ink-muted">
-                  A clear live portrait is sent privately to your admin to
-                  verify your identity.
+                  A live portrait is sent privately to your admin to verify your
+                  identity.
                 </p>
               </div>
               <GuidedFaceEnrollment
@@ -410,9 +412,7 @@ export default function LoginPage() {
                   onClick={() => void handleSavePendingScan()}
                   className="vf-btn-primary w-full"
                 >
-                  {savingPendingScan
-                    ? "Uploading..."
-                    : "Save Face Scan & Photo"}
+                  {savingPendingScan ? "Uploading..." : "Submit Face Scan"}
                 </button>
               )}
               {hasSubmittedFace && (
@@ -516,7 +516,7 @@ export default function LoginPage() {
               VilFresh Attendance
             </h1>
             <p className="text-sm text-ink-muted">
-              Sign in, request team access, or pair a hub kiosk.
+              Sign in, register your face, or pair a kiosk.
             </p>
           </div>
 
@@ -528,7 +528,7 @@ export default function LoginPage() {
             {(
               [
                 ["signin", "Sign In"],
-                ["request", "Request Access"],
+                ["request", "Register Face"],
                 ["kiosk", "Pair Kiosk"],
               ] as const
             ).map(([key, label]) => (
@@ -539,6 +539,7 @@ export default function LoginPage() {
                 aria-selected={tab === key}
                 onClick={() => {
                   setTab(key);
+                  setRegStep(1);
                   setError(null);
                   setInfo(null);
                 }}
@@ -694,156 +695,243 @@ export default function LoginPage() {
           )}
 
           {tab === "request" && (
-            <form onSubmit={handleRequestAccess} className="space-y-3.5">
-              <button
-                type="button"
-                onClick={() => void handleGoogleSignIn()}
-                className="vf-btn-ghost min-h-[44px] w-full text-sm font-semibold"
-              >
-                <GoogleIcon />
-                Request with Google
-              </button>
-
-              <div className="flex items-center gap-3 text-[11px] font-medium uppercase tracking-widest text-ink-muted">
-                <div className="h-px flex-1 bg-line" />
-                <span>or fill details</span>
-                <div className="h-px flex-1 bg-line" />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="req-fullname"
-                  className="mb-1 block text-xs font-semibold text-ink-soft"
+            <form onSubmit={handleRequestAccess} className="space-y-4">
+              {/* Minimal 2-Step Indicator */}
+              <div className="flex items-center gap-2 text-[11px] font-semibold">
+                <span
+                  className={`rounded-full px-3 py-1 transition ${
+                    regStep === 1
+                      ? "bg-forest text-white"
+                      : "bg-forest/10 text-forest"
+                  }`}
                 >
-                  Full Name
-                </label>
-                <input
-                  id="req-fullname"
-                  required
-                  value={fullName}
-                  onChange={(e) => setFullName(e.target.value)}
-                  placeholder="Ramesh Kumar"
-                  className="vf-input"
-                />
-              </div>
-              <div>
-                <label
-                  htmlFor="req-email"
-                  className="mb-1 block text-xs font-semibold text-ink-soft"
+                  1. Your Details
+                </span>
+                <span className="h-px flex-1 bg-line" aria-hidden="true" />
+                <span
+                  className={`rounded-full px-3 py-1 transition ${
+                    regStep === 2
+                      ? "bg-forest text-white"
+                      : "bg-cream text-ink-muted"
+                  }`}
                 >
-                  Email Address
-                </label>
-                <input
-                  id="req-email"
-                  type="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="ramesh@gmail.com"
-                  className="vf-input"
-                />
-              </div>
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div>
-                  <label
-                    htmlFor="req-password"
-                    className="mb-1 block text-xs font-semibold text-ink-soft"
-                  >
-                    Password
-                  </label>
-                  <input
-                    id="req-password"
-                    type="password"
-                    required
-                    minLength={6}
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Min 6 chars"
-                    className="vf-input"
-                  />
-                </div>
-                <div>
-                  <label
-                    htmlFor="req-phone"
-                    className="mb-1 block text-xs font-semibold text-ink-soft"
-                  >
-                    Phone (optional)
-                  </label>
-                  <input
-                    id="req-phone"
-                    type="tel"
-                    value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
-                    placeholder="+91 98765 43210"
-                    className="vf-input"
-                  />
-                </div>
-              </div>
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div>
-                  <label
-                    htmlFor="req-department"
-                    className="mb-1 block text-xs font-semibold text-ink-soft"
-                  >
-                    Department
-                  </label>
-                  <select
-                    id="req-department"
-                    value={department}
-                    onChange={(e) => setDepartment(e.target.value)}
-                    className="vf-input"
-                  >
-                    {DEPARTMENTS.map((d) => (
-                      <option key={d} value={d}>
-                        {d}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label
-                    htmlFor="req-hub"
-                    className="mb-1 block text-xs font-semibold text-ink-soft"
-                  >
-                    Hub (optional)
-                  </label>
-                  <input
-                    id="req-hub"
-                    value={hub}
-                    onChange={(e) => setHub(e.target.value)}
-                    placeholder="Coimbatore Central"
-                    className="vf-input"
-                  />
-                </div>
+                  2. Scan Face
+                </span>
               </div>
 
-              <div className="space-y-2 rounded-2xl border border-line bg-cream/40 p-4">
-                <div>
-                  <p className="vf-eyebrow">02 · Face Scan &amp; Verification Photo</p>
-                  <p className="mt-0.5 text-[11px] text-ink-muted">
-                    {requestScan
-                      ? "Face scan & portrait ready (4/4). Your admin can approve you in 1 tap."
-                      : "Recommended: scan now so your admin can verify your face and approve you in 1 tap."}
-                  </p>
-                </div>
-                <GuidedFaceEnrollment
-                  compact
-                  onComplete={(res) => setRequestScan(res)}
-                  onReset={() => setRequestScan(null)}
-                />
-              </div>
+              {regStep === 1 ? (
+                <div className="space-y-3.5">
+                  <button
+                    type="button"
+                    onClick={() => void handleGoogleSignIn()}
+                    className="vf-btn-ghost min-h-[44px] w-full text-sm font-semibold"
+                  >
+                    <GoogleIcon />
+                    Continue with Google
+                  </button>
 
-              <button
-                type="submit"
-                disabled={busy}
-                className="vf-btn-primary w-full"
-              >
-                {busy
-                  ? "Submitting..."
-                  : requestScan
-                  ? "Submit with Face Scan"
-                  : "Submit for Approval"}
-              </button>
+                  <div className="flex items-center gap-3 text-[11px] font-medium uppercase tracking-widest text-ink-muted">
+                    <div className="h-px flex-1 bg-line" />
+                    <span>or</span>
+                    <div className="h-px flex-1 bg-line" />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="req-fullname"
+                      className="mb-1 block text-xs font-semibold text-ink-soft"
+                    >
+                      Full Name
+                    </label>
+                    <input
+                      id="req-fullname"
+                      required
+                      value={fullName}
+                      onChange={(e) => setFullName(e.target.value)}
+                      placeholder="Ramesh Kumar"
+                      className="vf-input"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="req-email"
+                      className="mb-1 block text-xs font-semibold text-ink-soft"
+                    >
+                      Email Address
+                    </label>
+                    <input
+                      id="req-email"
+                      type="email"
+                      required
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="ramesh@gmail.com"
+                      className="vf-input"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="req-password"
+                      className="mb-1 block text-xs font-semibold text-ink-soft"
+                    >
+                      Password
+                    </label>
+                    <input
+                      id="req-password"
+                      type="password"
+                      required
+                      minLength={6}
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="At least 6 characters"
+                      className="vf-input"
+                    />
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowOptionalFields((prev) => !prev)}
+                    className="text-xs font-semibold text-moss hover:underline"
+                  >
+                    {showOptionalFields
+                      ? "Hide optional details"
+                      : "Add phone, department or hub (optional)"}
+                  </button>
+
+                  {showOptionalFields && (
+                    <div className="grid gap-3 rounded-xl border border-line bg-cream/40 p-3.5 sm:grid-cols-2">
+                      <div>
+                        <label
+                          htmlFor="req-phone"
+                          className="mb-1 block text-xs font-semibold text-ink-soft"
+                        >
+                          Phone
+                        </label>
+                        <input
+                          id="req-phone"
+                          type="tel"
+                          value={phone}
+                          onChange={(e) => setPhone(e.target.value)}
+                          placeholder="+91 98765 43210"
+                          className="vf-input"
+                        />
+                      </div>
+                      <div>
+                        <label
+                          htmlFor="req-hub"
+                          className="mb-1 block text-xs font-semibold text-ink-soft"
+                        >
+                          Hub
+                        </label>
+                        <input
+                          id="req-hub"
+                          value={hub}
+                          onChange={(e) => setHub(e.target.value)}
+                          placeholder="Coimbatore Central"
+                          className="vf-input"
+                        />
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label
+                          htmlFor="req-department"
+                          className="mb-1 block text-xs font-semibold text-ink-soft"
+                        >
+                          Department
+                        </label>
+                        <select
+                          id="req-department"
+                          value={department}
+                          onChange={(e) => setDepartment(e.target.value)}
+                          className="vf-input"
+                        >
+                          {DEPARTMENTS.map((d) => (
+                            <option key={d} value={d}>
+                              {d}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setError(null);
+                      if (!fullName.trim()) {
+                        setError("Please enter your full name.");
+                        return;
+                      }
+                      if (
+                        !email.trim() ||
+                        !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())
+                      ) {
+                        setError("Please enter a valid email address.");
+                        return;
+                      }
+                      if (password.length < 6) {
+                        setError("Password must be at least 6 characters.");
+                        return;
+                      }
+                      setRegStep(2);
+                    }}
+                    className="vf-btn-primary w-full"
+                  >
+                    Next: Scan Face →
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  <div className="space-y-2 rounded-2xl border border-line bg-cream/40 p-4">
+                    <div>
+                      <p className="text-xs font-semibold text-ink">
+                        {requestScan
+                          ? "Face scan & photo ready (4/4)"
+                          : "Look at the camera to register your face"}
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-ink-muted">
+                        Your live portrait is sent privately to your admin for
+                        1-tap approval.
+                      </p>
+                    </div>
+                    <GuidedFaceEnrollment
+                      compact
+                      onComplete={(res) => setRequestScan(res)}
+                      onReset={() => setRequestScan(null)}
+                    />
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className="vf-btn-primary w-full"
+                  >
+                    {busy ? "Submitting..." : "Submit Registration"}
+                  </button>
+
+                  <div className="flex items-center justify-between text-xs">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRegStep(1);
+                        setError(null);
+                      }}
+                      className="font-semibold text-ink-soft hover:text-ink"
+                    >
+                      ← Back
+                    </button>
+                    {!requestScan && (
+                      <button
+                        type="submit"
+                        disabled={busy}
+                        className="font-medium text-ink-muted hover:text-ink hover:underline"
+                      >
+                        Skip scan for now
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
             </form>
           )}
 

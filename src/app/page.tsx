@@ -1,30 +1,56 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import {
-  ArrowRight,
-  Clock,
-  MapPin,
-  Monitor,
-  ShieldCheck,
-  UserPlus,
-} from "lucide-react";
-import { KolamWatermark, VilfreshBrandMark } from "@/components/VilfreshBrandMark";
+import { ArrowRight } from "lucide-react";
+import { InstallAppButton } from "@/components/InstallAppButton";
+import { PageLoader } from "@/components/PageLoader";
 import { useAuth } from "@/context/AuthContext";
+
+const STANDALONE_DISPLAY_MODES = [
+  "(display-mode: standalone)",
+  "(display-mode: minimal-ui)",
+  "(display-mode: fullscreen)",
+  "(display-mode: window-controls-overlay)",
+  "(display-mode: tabbed)",
+] as const;
+
+function isInstalledApp(): boolean {
+  if (typeof window === "undefined") return false;
+  const matchesDisplayMode = STANDALONE_DISPLAY_MODES.some(
+    (query) => window.matchMedia(query).matches
+  );
+  const iosStandalone =
+    (window.navigator as Navigator & { standalone?: boolean }).standalone ===
+    true;
+  const androidTwa =
+    typeof document !== "undefined" &&
+    document.referrer.startsWith("android-app://");
+  return matchesDisplayMode || iosStandalone || androidTwa;
+}
 
 export default function HomePage() {
   const router = useRouter();
   const { loading, hasOwner, profile, kioskSession } = useAuth();
+  const [checkedStandalone, setCheckedStandalone] = useState(false);
+  const [standalone, setStandalone] = useState(false);
 
   useEffect(() => {
-    if (loading) return;
+    const installed = isInstalledApp();
+    setStandalone(installed);
+    setCheckedStandalone(true);
+  }, []);
+
+  useEffect(() => {
+    if (!checkedStandalone) return;
 
     if (kioskSession) {
       router.replace("/kiosk");
       return;
     }
+
+    if (loading) return;
 
     if (!hasOwner) {
       router.replace("/setup");
@@ -37,107 +63,71 @@ export default function HomePage() {
           ? "/logbook"
           : "/remote"
       );
+      return;
     }
-  }, [hasOwner, kioskSession, loading, profile, router]);
+
+    // Inside the installed mobile/desktop app, skip the download page straight to Sign In / Register Face
+    if (standalone) {
+      router.replace("/login");
+    }
+  }, [
+    checkedStandalone,
+    hasOwner,
+    kioskSession,
+    loading,
+    profile,
+    router,
+    standalone,
+  ]);
+
+  if (!checkedStandalone || loading || standalone || kioskSession || profile) {
+    return <PageLoader />;
+  }
 
   return (
-    <div className="animate-vf-in mx-auto max-w-5xl space-y-8 py-4 sm:py-8">
-      <section className="relative overflow-hidden rounded-[22px] bg-forest-deep p-7 text-cream sm:p-12">
-        <KolamWatermark className="pointer-events-none absolute -bottom-16 -right-16 h-72 w-72 text-gold-light opacity-35" />
-        <KolamWatermark className="pointer-events-none absolute -left-16 -top-16 h-56 w-56 text-sage opacity-20" />
-
-        <div className="relative z-10 max-w-2xl space-y-5">
-          <div className="flex items-center gap-3.5">
-            <VilfreshBrandMark onDark className="h-9 w-auto" />
-            <p className="border-l border-white/20 pl-3.5 text-[10px] font-semibold uppercase tracking-[0.18em] text-gold-light">
-              Laymen Agro Ventures
+    <div className="animate-vf-in mx-auto flex min-h-[70vh] max-w-md flex-col items-center justify-center py-8">
+      <div className="vf-card w-full space-y-6 p-7 text-center sm:p-9">
+        <div className="flex flex-col items-center space-y-3">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src="/icon-192.png"
+            alt="VilFresh Attendance"
+            className="h-20 w-20 rounded-[20px] shadow-md"
+          />
+          <div className="space-y-1">
+            <p className="vf-eyebrow">VilFresh · Attendance App</p>
+            <h1 className="font-display text-3xl font-medium tracking-tight text-ink">
+              VilFresh Attendance
+            </h1>
+            <p className="text-sm text-ink-muted">
+              Install the app on your phone for one-tap daily check-ins.
             </p>
           </div>
-
-          <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-gold-light">
-            Internal Employee Portal · Staff Attendance System
-          </p>
-
-          <h1 className="font-display text-3xl font-medium leading-[1.12] tracking-tight text-white sm:text-5xl">
-            VilFresh Attendance — Employee Kiosk &amp; Logbook
-          </h1>
-
-          <p className="text-sm leading-relaxed text-cream/85 sm:text-base">
-            Official employee attendance portal for VilFresh staff, collection
-            hub administrators, and VillagePreneurs. Built for fast on-device
-            face verification, offline-resilient hub kiosks, and GPS-verified
-            staff check-ins in IST.
-          </p>
-
-          <div className="flex flex-wrap items-center gap-3 pt-2">
-            <Link
-              href="/login"
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-full bg-gold px-6 py-2.5 text-sm font-semibold text-forest-deep transition hover:bg-gold-light"
-            >
-              Sign In to Portal
-              <ArrowRight className="h-4 w-4" />
-            </Link>
-            <Link
-              href="/login?tab=request"
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-full border border-white/25 bg-white/5 px-5 py-2.5 text-sm font-medium text-cream transition hover:bg-white/10"
-            >
-              <UserPlus className="h-4 w-4 text-gold-light" />
-              Request Team Access
-            </Link>
-            <Link
-              href="/login?tab=kiosk"
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-full border border-white/25 bg-white/5 px-5 py-2.5 text-sm font-medium text-cream transition hover:bg-white/10"
-            >
-              <Monitor className="h-4 w-4 text-gold-light" />
-              Pair Hub Kiosk
-            </Link>
-          </div>
         </div>
-      </section>
 
-      <section
-        aria-label="Portal capabilities"
-        className="grid gap-4 sm:grid-cols-3"
-      >
-        <article className="vf-card space-y-2.5 p-6">
-          <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-forest/10 text-forest">
-            <ShieldCheck className="h-5 w-5" />
-          </span>
-          <h2 className="font-display text-lg font-medium text-ink">
-            On-Device Face Kiosk
-          </h2>
-          <p className="text-sm leading-relaxed text-ink-muted">
-            Collection hub tablets verify staff check-ins and check-outs
-            locally with face matching and liveness checks.
-          </p>
-        </article>
+        <div className="flex flex-col items-center gap-3 pt-1">
+          <div className="flex w-full justify-center">
+            <InstallAppButton variant="hero" label="Download & Install App" />
+          </div>
+          <Link
+            href="/login?tab=request"
+            className="vf-btn-primary w-full max-w-xs"
+          >
+            Register Your Face
+            <ArrowRight className="h-4 w-4" />
+          </Link>
+        </div>
 
-        <article className="vf-card space-y-2.5 p-6">
-          <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-forest/10 text-forest">
-            <MapPin className="h-5 w-5" />
-          </span>
-          <h2 className="font-display text-lg font-medium text-ink">
-            GPS Field Check-In
-          </h2>
-          <p className="text-sm leading-relaxed text-ink-muted">
-            VillagePreneurs and field staff record verified remote attendance
-            with location context across delivery routes.
-          </p>
-        </article>
-
-        <article className="vf-card space-y-2.5 p-6">
-          <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-forest/10 text-forest">
-            <Clock className="h-5 w-5" />
-          </span>
-          <h2 className="font-display text-lg font-medium text-ink">
-            IST Shift Logbook
-          </h2>
-          <p className="text-sm leading-relaxed text-ink-muted">
-            Real-time attendance logbook for morning, evening, and overnight
-            shifts with instant admin review.
-          </p>
-        </article>
-      </section>
+        <div className="flex items-center justify-center gap-5 border-t border-line pt-4 text-xs font-semibold text-moss">
+          <Link href="/login" className="hover:underline">
+            Sign In
+          </Link>
+          <span className="h-3 w-px bg-line" aria-hidden="true" />
+          <Link href="/login?tab=kiosk" className="hover:underline">
+            Pair Kiosk
+          </Link>
+        </div>
+      </div>
     </div>
   );
 }
