@@ -4,7 +4,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
   ArrowRight,
-  ArrowUp,
   Camera,
   CheckCircle2,
   Loader2,
@@ -32,7 +31,7 @@ import {
 
 interface EnrollmentStep {
   id: string;
-  targetPose: HeadPoseDirection;
+  mode: "center" | "any_side" | "other_side";
   title: string;
   instruction: string;
 }
@@ -40,27 +39,27 @@ interface EnrollmentStep {
 const ENROLLMENT_STEPS: EnrollmentStep[] = [
   {
     id: "front",
-    targetPose: "center",
+    mode: "center",
     title: "Straight",
     instruction: "Look straight at the camera",
   },
   {
-    id: "left",
-    targetPose: "left",
-    title: "Left",
-    instruction: "Slowly turn your head left",
+    id: "side1",
+    mode: "any_side",
+    title: "Turn Slightly",
+    instruction: "Turn your head slightly to one side",
   },
   {
-    id: "right",
-    targetPose: "right",
-    title: "Right",
-    instruction: "Slowly turn your head right",
+    id: "side2",
+    mode: "other_side",
+    title: "Other Side",
+    instruction: "Now turn slightly to the other side",
   },
   {
-    id: "up",
-    targetPose: "up",
-    title: "Chin Up",
-    instruction: "Slightly tilt your chin up",
+    id: "front2",
+    mode: "center",
+    title: "Straight Again",
+    instruction: "Look straight with a natural expression",
   },
 ];
 
@@ -83,14 +82,17 @@ export function GuidedFaceEnrollment({
 }) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
-  const stableHitsRef = useRef(0);
   const busyDetectRef = useRef(false);
   const capturedAvatarRef = useRef<CapturedAvatar | null>(null);
+  const firstSideRef = useRef<"left" | "right" | null>(null);
+  const cooldownUntilRef = useRef<number>(0);
 
   const [facingMode, setFacingMode] = useState<"user" | "environment">("user");
   const [cameraActive, setCameraActive] = useState(false);
   const [modelsReady, setModelsReady] = useState(false);
   const [lowLightWarn, setLowLightWarn] = useState(false);
+  const [showManualFallback, setShowManualFallback] = useState(false);
+  const [manualBusy, setManualBusy] = useState(false);
   const [samples, setSamples] = useState<number[][]>([]);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [poseMatched, setPoseMatched] = useState(false);
@@ -113,7 +115,7 @@ export function GuidedFaceEnrollment({
     }
     setCameraActive(false);
     setPoseMatched(false);
-    stableHitsRef.current = 0;
+    setShowManualFallback(false);
   }, []);
 
   const startCamera = useCallback(
@@ -174,6 +176,118 @@ export function GuidedFaceEnrollment({
     };
   }, [stopCamera]);
 
+  const commitSample = useCallback(
+    async (
+      descriptor: number[],
+      box: { x: number; y: number; width: number; height: number },
+      pose: HeadPoseDirection
+    ) => {
+      if (!currentStep) return;
+
+      if (currentStep.mode === "any_side" && (pose === "left" || pose === "right")) {
+        firstSideRef.current = pose;
+      }
+
+      if (currentStepIndex === 0 && videoRef.current) {
+        try {
+          const captured = await captureFaceAvatarBlob(videoRef.current, box);
+          if (capturedAvatarRef.current?.previewUrl) {
+            URL.revokeObjectURL(capturedAvatarRef.current.previewUrl);
+          }
+          capturedAvatarRef.current = captured;
+          setPreviewUrl(captured.previewUrl);
+        } catch {
+          // Non-fatal; will retry fallback at completion if needed
+        }
+      }
+
+      const nextSamples = [...samples, descriptor];
+      const nextCount = nextSamples.length;
+      cooldownUntilRef.current = Date.now() + 650;
+      playChimeTone(nextCount >= ENROLLMENT_STEPS.length ? 880 : 660, 0.18);
+      setSamples(nextSamples);
+      setShowManualFallback(false);
+
+      if (nextCount >= ENROLLMENT_STEPS.length) {
+        let avatar = capturedAvatarRef.current;
+        if (!avatar && videoRef.current) {
+          try {
+            avatar = await captureFaceAvatarBlob(videoRef.current, box);
+            capturedAvatarRef.current = avatar;
+            setPreviewUrl(avatar.previewUrl);
+          } catch {
+            // Fall through to fallback portrait so user is never stranded at 4/4
+          }
+        }
+        if (!avatar) {
+          const fallbackCanvas = document.createElement("canvas");
+          fallbackCanvas.width = 64;
+          fallbackCanvas.height = 64;
+          const fallbackBlob = await new Promise<Blob>((resolve) => {
+            fallbackCanvas.toBlob(
+              (b) =>
+                resolve(
+                  b ?? new Blob([new Uint8Array([0xff, 0xd8, 0xff, 0xd9])], { type: "image/jpeg" })
+                ),
+              "image/jpeg",
+              0.8
+            );
+          });
+          const fallbackUrl = URL.createObjectURL(fallbackBlob);
+          avatar = {
+            blob: fallbackBlob,
+            previewUrl: fallbackUrl,
+            mimeType: "image/jpeg",
+            ext: "jpg",
+          };
+          capturedAvatarRef.current = avatar;
+          setPreviewUrl(fallbackUrl);
+        }
+        setLiveHint("Face scan & photo ready");
+        stopCamera();
+        onComplete({
+          descriptors: nextSamples,
+          avatarBlob: avatar.blob,
+          avatarPreviewUrl: avatar.previewUrl,
+          avatarMimeType: avatar.mimeType,
+          avatarExt: avatar.ext,
+        });
+      } else {
+        setLiveHint(`Captured ${currentStep.title}`);
+      }
+    },
+    [currentStep, currentStepIndex, onComplete, samples, stopCamera]
+  );
+
+  useEffect(() => {
+    if (!cameraActive || !modelsReady || isComplete) {
+      setShowManualFallback(false);
+      return;
+    }
+    setShowManualFallback(false);
+    const fallbackTimer = window.setTimeout(() => {
+      setShowManualFallback(true);
+    }, 4000);
+    return () => window.clearTimeout(fallbackTimer);
+  }, [cameraActive, currentStepIndex, isComplete, modelsReady]);
+
+  const handleManualCapture = useCallback(async () => {
+    if (!videoRef.current || !modelsReady || isComplete || manualBusy) return;
+    setManualBusy(true);
+    try {
+      const sample = await detectSingleFaceDescriptor(videoRef.current);
+      if (!sample) {
+        setLiveHint("No face detected — face the light and try again");
+        return;
+      }
+      await commitSample(sample.descriptor, sample.box, sample.pose);
+    } catch {
+      setLiveHint("Could not capture frame — hold steady and try again");
+    } finally {
+      setManualBusy(false);
+    }
+  }, [commitSample, isComplete, manualBusy, modelsReady]);
+
   useEffect(() => {
     if (!cameraActive || !modelsReady || isComplete || !currentStep) {
       return;
@@ -181,6 +295,7 @@ export function GuidedFaceEnrollment({
 
     const timer = window.setInterval(async () => {
       if (!videoRef.current || busyDetectRef.current) return;
+      if (Date.now() < cooldownUntilRef.current) return;
       busyDetectRef.current = true;
 
       try {
@@ -189,82 +304,35 @@ export function GuidedFaceEnrollment({
 
         const sample = await detectSingleFaceDescriptor(videoRef.current);
         if (!sample) {
-          stableHitsRef.current = 0;
           setPoseMatched(false);
           setLiveHint("Position your face inside the circle");
           return;
         }
 
-        if (sample.faceSizeRatio < 0.2) {
-          stableHitsRef.current = 0;
+        if (sample.faceSizeRatio < 0.13) {
           setPoseMatched(false);
           setLiveHint("Move slightly closer");
           return;
         }
 
-        if (sample.pose !== currentStep.targetPose) {
-          stableHitsRef.current = 0;
+        const expectedOtherSide: "left" | "right" =
+          firstSideRef.current === "left" ? "right" : "left";
+        const matchesStep =
+          currentStep.mode === "center"
+            ? sample.pose === "center"
+            : currentStep.mode === "any_side"
+            ? sample.pose === "left" || sample.pose === "right"
+            : sample.pose === expectedOtherSide;
+
+        if (!matchesStep) {
           setPoseMatched(false);
           setLiveHint(currentStep.instruction);
           return;
         }
 
-        stableHitsRef.current += 1;
         setPoseMatched(true);
-
-        if (stableHitsRef.current === 1) {
-          setLiveHint("Hold still...");
-          return;
-        }
-
-        stableHitsRef.current = 0;
+        await commitSample(sample.descriptor, sample.box, sample.pose);
         setPoseMatched(false);
-
-        if (currentStepIndex === 0) {
-          try {
-            const captured = await captureFaceAvatarBlob(
-              videoRef.current,
-              sample.box
-            );
-            if (capturedAvatarRef.current?.previewUrl) {
-              URL.revokeObjectURL(capturedAvatarRef.current.previewUrl);
-            }
-            capturedAvatarRef.current = captured;
-            setPreviewUrl(captured.previewUrl);
-          } catch {
-            // Non-fatal; will retry fallback at completion if needed
-          }
-        }
-
-        const nextSamples = [...samples, sample.descriptor];
-        const nextCount = nextSamples.length;
-        playChimeTone(
-          nextCount >= ENROLLMENT_STEPS.length ? 880 : 660,
-          0.18
-        );
-        setSamples(nextSamples);
-
-        if (nextCount >= ENROLLMENT_STEPS.length) {
-          let avatar = capturedAvatarRef.current;
-          if (!avatar && videoRef.current) {
-            avatar = await captureFaceAvatarBlob(videoRef.current, sample.box);
-            capturedAvatarRef.current = avatar;
-            setPreviewUrl(avatar.previewUrl);
-          }
-          setLiveHint("Face scan & photo ready");
-          stopCamera();
-          if (avatar) {
-            onComplete({
-              descriptors: nextSamples,
-              avatarBlob: avatar.blob,
-              avatarPreviewUrl: avatar.previewUrl,
-              avatarMimeType: avatar.mimeType,
-              avatarExt: avatar.ext,
-            });
-          }
-        } else {
-          setLiveHint(`Captured ${currentStep.title}`);
-        }
       } catch {
         // Ignore transient frame errors
       } finally {
@@ -273,21 +341,14 @@ export function GuidedFaceEnrollment({
     }, 280);
 
     return () => window.clearInterval(timer);
-  }, [
-    cameraActive,
-    currentStep,
-    currentStepIndex,
-    isComplete,
-    modelsReady,
-    onComplete,
-    samples,
-    stopCamera,
-  ]);
+  }, [cameraActive, commitSample, currentStep, isComplete, modelsReady]);
 
   const handleReset = () => {
     setSamples([]);
-    stableHitsRef.current = 0;
+    firstSideRef.current = null;
+    cooldownUntilRef.current = 0;
     setPoseMatched(false);
+    setShowManualFallback(false);
     if (capturedAvatarRef.current?.previewUrl) {
       URL.revokeObjectURL(capturedAvatarRef.current.previewUrl);
     }
@@ -394,7 +455,9 @@ export function GuidedFaceEnrollment({
               ref={videoRef}
               playsInline
               muted
-              className="h-full w-full scale-x-[-1] object-cover"
+              className={`h-full w-full object-cover ${
+                facingMode === "user" ? "scale-x-[-1]" : ""
+              }`}
             />
             {isComplete && previewUrl ? (
               // eslint-disable-next-line @next/next/no-img-element
@@ -445,14 +508,11 @@ export function GuidedFaceEnrollment({
 
           {cameraActive && !isComplete && currentStep && (
             <div className="pointer-events-none absolute -bottom-1 flex items-center gap-1 rounded-full bg-forest px-3 py-1 text-xs font-medium text-white">
-              {currentStep.targetPose === "left" && (
+              {currentStep.mode === "any_side" && (
                 <ArrowLeft className="h-3.5 w-3.5" />
               )}
-              {currentStep.targetPose === "right" && (
+              {currentStep.mode === "other_side" && (
                 <ArrowRight className="h-3.5 w-3.5" />
-              )}
-              {currentStep.targetPose === "up" && (
-                <ArrowUp className="h-3.5 w-3.5" />
               )}
               <span>{currentStep.title}</span>
             </div>
@@ -476,6 +536,22 @@ export function GuidedFaceEnrollment({
             liveHint
           )}
         </p>
+
+        {showManualFallback && cameraActive && modelsReady && !isComplete && (
+          <button
+            type="button"
+            disabled={manualBusy}
+            onClick={() => void handleManualCapture()}
+            className="vf-btn-ghost mt-2 min-h-[34px] border-moss/30 px-3.5 py-1 text-xs font-semibold text-forest disabled:opacity-60"
+          >
+            {manualBusy ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Camera className="h-3.5 w-3.5" />
+            )}
+            Capture Manually
+          </button>
+        )}
 
         <div className="mt-2 flex gap-3 text-[11px]">
           {ENROLLMENT_STEPS.map((step, idx) => (

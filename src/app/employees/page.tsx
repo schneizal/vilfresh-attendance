@@ -5,7 +5,6 @@ import { useRouter } from "next/navigation";
 import {
   ArrowLeft,
   ArrowRight,
-  ArrowUp,
   Camera,
   CheckCircle2,
   Loader2,
@@ -33,7 +32,7 @@ import {
   listEmployees,
   updateEmployeeProfile,
 } from "@/lib/attendanceService";
-import { createAccountInvite } from "@/lib/authService";
+import { createAccountInvite, listProfiles } from "@/lib/authService";
 import {
   captureFaceAvatarBlob,
   invalidateAvatarCache,
@@ -59,7 +58,7 @@ import {
 
 interface EnrollmentStep {
   id: string;
-  targetPose: HeadPoseDirection;
+  mode: "center" | "any_side" | "other_side";
   title: string;
   instruction: string;
 }
@@ -67,27 +66,27 @@ interface EnrollmentStep {
 const ENROLLMENT_STEPS: EnrollmentStep[] = [
   {
     id: "front",
-    targetPose: "center",
+    mode: "center",
     title: "Straight",
     instruction: "Look straight at the camera",
   },
   {
-    id: "left",
-    targetPose: "left",
-    title: "Left",
-    instruction: "Slowly turn your head left",
+    id: "side1",
+    mode: "any_side",
+    title: "Turn Slightly",
+    instruction: "Turn your head slightly to one side",
   },
   {
-    id: "right",
-    targetPose: "right",
-    title: "Right",
-    instruction: "Slowly turn your head right",
+    id: "side2",
+    mode: "other_side",
+    title: "Other Side",
+    instruction: "Now turn slightly to the other side",
   },
   {
-    id: "up",
-    targetPose: "up",
-    title: "Chin Up",
-    instruction: "Slightly tilt your chin up",
+    id: "front2",
+    mode: "center",
+    title: "Straight Again",
+    instruction: "Look straight with a natural expression",
   },
 ];
 
@@ -107,13 +106,16 @@ export default function EmployeesPage() {
   const { loading: authLoading, profile, kioskSession } = useAuth();
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
-  const stableHitsRef = useRef<number>(0);
   const busyDetectRef = useRef<boolean>(false);
+  const firstSideRef = useRef<"left" | "right" | null>(null);
+  const cooldownUntilRef = useRef<number>(0);
 
   const { devices, selectedDeviceId, setSelectedDeviceId, refreshDevices } =
     useCameraDevices();
 
   const [records, setRecords] = useState<EmployeeLateRecord[]>([]);
+  const [ownerEmpIds, setOwnerEmpIds] = useState<Set<string>>(new Set());
+  const [ownerEmails, setOwnerEmails] = useState<Set<string>>(new Set());
   const [directorySearch, setDirectorySearch] = useState("");
   const [facingMode, setFacingMode] = useState<"user" | "environment">("user");
   const [lowLightWarn, setLowLightWarn] = useState(false);
@@ -166,6 +168,8 @@ export default function EmployeesPage() {
     "Start scan to auto-capture 4 face angles"
   );
   const [poseMatched, setPoseMatched] = useState(false);
+  const [showManualFallback, setShowManualFallback] = useState(false);
+  const [manualBusy, setManualBusy] = useState(false);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<{
     type: "ok" | "err";
@@ -179,8 +183,21 @@ export default function EmployeesPage() {
   const refreshEmployees = useCallback(async () => {
     setLoadingList(true);
     try {
-      const data = await listEmployeeLateRecords();
+      const [data, profilesData] = await Promise.all([
+        listEmployeeLateRecords(),
+        listProfiles().catch(() => []),
+      ]);
       setRecords(data);
+      const ids = new Set<string>();
+      const emails = new Set<string>();
+      for (const p of profilesData) {
+        if (p.role === "owner") {
+          if (p.employee_id) ids.add(p.employee_id);
+          if (p.email) emails.add(p.email.toLowerCase());
+        }
+      }
+      setOwnerEmpIds(ids);
+      setOwnerEmails(emails);
       const paths = data
         .map((r) => r.employee.photo_url)
         .filter((p): p is string => Boolean(p));
@@ -206,7 +223,7 @@ export default function EmployeesPage() {
     }
     setCameraActive(false);
     setPoseMatched(false);
-    stableHitsRef.current = 0;
+    setShowManualFallback(false);
   }, []);
 
   const startCamera = useCallback(
@@ -251,7 +268,7 @@ export default function EmployeesPage() {
         });
       }
     },
-    [refreshDevices, selectedDeviceId, stopCamera]
+    [facingMode, refreshDevices, selectedDeviceId, stopCamera]
   );
 
   useEffect(() => {
@@ -281,6 +298,74 @@ export default function EmployeesPage() {
     return () => stopCamera();
   }, [authLoading, kioskSession, profile, refreshEmployees, router, stopCamera]);
 
+  const commitSample = useCallback(
+    async (
+      descriptor: number[],
+      box: { x: number; y: number; width: number; height: number },
+      pose: HeadPoseDirection
+    ) => {
+      if (!currentStep) return;
+
+      if (currentStep.mode === "any_side" && (pose === "left" || pose === "right")) {
+        firstSideRef.current = pose;
+      }
+
+      if (currentStepIndex === 0 && videoRef.current) {
+        try {
+          const avatar = await captureFaceAvatarBlob(videoRef.current, box);
+          setCapturedAvatar((prev) => {
+            if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
+            return avatar;
+          });
+        } catch {
+          // Non-fatal
+        }
+      }
+
+      const nextCount = currentStepIndex + 1;
+      cooldownUntilRef.current = Date.now() + 650;
+      playCaptureChime(nextCount >= ENROLLMENT_STEPS.length);
+      setSamples((prev) => [...prev, descriptor]);
+      setShowManualFallback(false);
+      setLiveHint(
+        nextCount >= ENROLLMENT_STEPS.length
+          ? "Face scan complete"
+          : `Captured ${currentStep.title}`
+      );
+    },
+    [currentStep, currentStepIndex]
+  );
+
+  useEffect(() => {
+    if (!cameraActive || !modelsReady || isEnrollmentComplete) {
+      setShowManualFallback(false);
+      return;
+    }
+    setShowManualFallback(false);
+    const fallbackTimer = window.setTimeout(() => {
+      setShowManualFallback(true);
+    }, 4000);
+    return () => window.clearTimeout(fallbackTimer);
+  }, [cameraActive, currentStepIndex, isEnrollmentComplete, modelsReady]);
+
+  const handleManualCapture = useCallback(async () => {
+    if (!videoRef.current || !modelsReady || isEnrollmentComplete || manualBusy)
+      return;
+    setManualBusy(true);
+    try {
+      const sample = await detectSingleFaceDescriptor(videoRef.current);
+      if (!sample) {
+        setLiveHint("No face detected — face the light and try again");
+        return;
+      }
+      await commitSample(sample.descriptor, sample.box, sample.pose);
+    } catch {
+      setLiveHint("Could not capture frame — hold steady and try again");
+    } finally {
+      setManualBusy(false);
+    }
+  }, [commitSample, isEnrollmentComplete, manualBusy, modelsReady]);
+
   useEffect(() => {
     if (!cameraActive || !modelsReady || isEnrollmentComplete || !currentStep) {
       return;
@@ -288,6 +373,7 @@ export default function EmployeesPage() {
 
     const timer = window.setInterval(async () => {
       if (!videoRef.current || busyDetectRef.current) return;
+      if (Date.now() < cooldownUntilRef.current) return;
       busyDetectRef.current = true;
 
       try {
@@ -295,58 +381,35 @@ export default function EmployeesPage() {
         setLowLightWarn(luma < 52);
         const sample = await detectSingleFaceDescriptor(videoRef.current);
         if (!sample) {
-          stableHitsRef.current = 0;
           setPoseMatched(false);
           setLiveHint("Position your face inside the circle");
           return;
         }
 
-        if (sample.faceSizeRatio < 0.2) {
-          stableHitsRef.current = 0;
+        if (sample.faceSizeRatio < 0.13) {
           setPoseMatched(false);
           setLiveHint("Move slightly closer");
           return;
         }
 
-        if (sample.pose !== currentStep.targetPose) {
-          stableHitsRef.current = 0;
+        const expectedOtherSide: "left" | "right" =
+          firstSideRef.current === "left" ? "right" : "left";
+        const matchesStep =
+          currentStep.mode === "center"
+            ? sample.pose === "center"
+            : currentStep.mode === "any_side"
+            ? sample.pose === "left" || sample.pose === "right"
+            : sample.pose === expectedOtherSide;
+
+        if (!matchesStep) {
           setPoseMatched(false);
           setLiveHint(currentStep.instruction);
           return;
         }
 
-        stableHitsRef.current += 1;
         setPoseMatched(true);
-
-        if (stableHitsRef.current === 1) {
-          setLiveHint("Hold still...");
-          return;
-        }
-
-        stableHitsRef.current = 0;
+        await commitSample(sample.descriptor, sample.box, sample.pose);
         setPoseMatched(false);
-        if (currentStepIndex === 0) {
-          try {
-            const avatar = await captureFaceAvatarBlob(
-              videoRef.current,
-              sample.box
-            );
-            setCapturedAvatar((prev) => {
-              if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
-              return avatar;
-            });
-          } catch {
-            // Non-fatal
-          }
-        }
-        const nextCount = currentStepIndex + 1;
-        playCaptureChime(nextCount >= ENROLLMENT_STEPS.length);
-        setSamples((prev) => [...prev, sample.descriptor]);
-        setLiveHint(
-          nextCount >= ENROLLMENT_STEPS.length
-            ? "Face scan complete"
-            : `Captured ${currentStep.title}`
-        );
       } catch {
         // Ignore transient frame errors
       } finally {
@@ -355,15 +418,17 @@ export default function EmployeesPage() {
     }, 280);
 
     return () => window.clearInterval(timer);
-  }, [cameraActive, currentStep, currentStepIndex, isEnrollmentComplete, modelsReady]);
+  }, [cameraActive, commitSample, currentStep, isEnrollmentComplete, modelsReady]);
 
   const handleResetScan = () => {
     setSamples([]);
+    firstSideRef.current = null;
+    cooldownUntilRef.current = 0;
+    setShowManualFallback(false);
     setCapturedAvatar((prev) => {
       if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
       return null;
     });
-    stableHitsRef.current = 0;
     setPoseMatched(false);
     setLiveHint(
       cameraActive
@@ -432,6 +497,8 @@ export default function EmployeesPage() {
         }
       }
 
+      let inviteNote = "";
+      let inviteErrorMsg: string | null = null;
       if (email.trim()) {
         try {
           await createAccountInvite({
@@ -440,8 +507,12 @@ export default function EmployeesPage() {
             role: "employee",
             employee_id: created.id,
           });
-        } catch {
-          // Non-fatal
+          inviteNote = " and mobile account authorized.";
+        } catch (inviteErr) {
+          inviteErrorMsg =
+            inviteErr instanceof Error
+              ? inviteErr.message
+              : "Could not authorize mobile account invite.";
         }
       }
 
@@ -458,13 +529,17 @@ export default function EmployeesPage() {
         return null;
       });
       stopCamera();
-      setFeedback({
-        type: "ok",
-        text:
-          (email.trim()
-            ? "Employee registered with schedule and mobile account authorized."
-            : "Employee registered with schedule.") + avatarNote,
-      });
+      if (inviteErrorMsg) {
+        setFeedback({
+          type: "err",
+          text: `Employee registered${avatarNote}, but mobile account invite failed: ${inviteErrorMsg}`,
+        });
+      } else {
+        setFeedback({
+          type: "ok",
+          text: `Employee registered with schedule${inviteNote || "."}${avatarNote}`,
+        });
+      }
       await refreshEmployees();
     } catch (err) {
       setFeedback({
@@ -481,6 +556,22 @@ export default function EmployeesPage() {
     setSaving(true);
     setFeedback(null);
     try {
+      try {
+        const existingEmps = await listEmployees();
+        const otherEmps = existingEmps.filter((e) => e.id !== rescanEmployee.id);
+        const duplicate = findDuplicateEnrolledEmployee(samples, otherEmps);
+        if (duplicate) {
+          setFeedback({
+            type: "err",
+            text: `This face closely matches already-registered employee ${duplicate.full_name} (${duplicate.employee_code}). Please verify before saving.`,
+          });
+          setSaving(false);
+          return;
+        }
+      } catch {
+        // Non-fatal if list check fails
+      }
+
       let avatarPath: string | undefined;
       if (capturedAvatar) {
         try {
@@ -530,7 +621,9 @@ export default function EmployeesPage() {
     setRescanEmployee(emp);
     setEditingId(null);
     setSamples([]);
-    stableHitsRef.current = 0;
+    firstSideRef.current = null;
+    cooldownUntilRef.current = 0;
+    setShowManualFallback(false);
     setPoseMatched(false);
     setFeedback(null);
     void startCamera();
@@ -560,16 +653,25 @@ export default function EmployeesPage() {
       });
       return;
     }
+    if (!editLateExempt && (!editStart.trim() || !editEnd.trim())) {
+      setFeedback({
+        type: "err",
+        text: "Check-In and Check-Out times are required unless Flexible timing is enabled.",
+      });
+      return;
+    }
     setSavingEdit(true);
     setFeedback(null);
     try {
+      const safeStart = editStart.trim() ? `${editStart.trim()}:00` : "06:00:00";
+      const safeEnd = editEnd.trim() ? `${editEnd.trim()}:00` : "14:00:00";
       await updateEmployeeProfile(employeeId, {
         full_name: editName,
         phone: editPhone || null,
         email: editEmail || null,
         hub_location: editHub,
-        shift_start: `${editStart}:00`,
-        shift_end: `${editEnd}:00`,
+        shift_start: safeStart,
+        shift_end: safeEnd,
         working_days: editDays,
         late_alert_exempt: editLateExempt,
       });
@@ -807,27 +909,29 @@ export default function EmployeesPage() {
 
             <div>
               <label className="mb-1 block text-xs font-semibold text-ink-soft">
-                Check-In
+                Check-In {!lateAlertExempt && <span className="text-danger">*</span>}
               </label>
               <input
                 type="time"
                 required={!lateAlertExempt}
-                value={shiftStart}
+                disabled={lateAlertExempt}
+                value={lateAlertExempt ? "" : shiftStart}
                 onChange={(e) => setShiftStart(e.target.value)}
-                className="vf-input"
+                className="vf-input disabled:opacity-50"
               />
             </div>
 
             <div>
               <label className="mb-1 block text-xs font-semibold text-ink-soft">
-                Check-Out
+                Check-Out {!lateAlertExempt && <span className="text-danger">*</span>}
               </label>
               <input
                 type="time"
                 required={!lateAlertExempt}
-                value={shiftEnd}
+                disabled={lateAlertExempt}
+                value={lateAlertExempt ? "" : shiftEnd}
                 onChange={(e) => setShiftEnd(e.target.value)}
-                className="vf-input"
+                className="vf-input disabled:opacity-50"
               />
             </div>
 
@@ -921,7 +1025,9 @@ export default function EmployeesPage() {
                     ref={videoRef}
                     playsInline
                     muted
-                    className="h-full w-full scale-x-[-1] object-cover"
+                    className={`h-full w-full object-cover ${
+                      facingMode === "user" ? "scale-x-[-1]" : ""
+                    }`}
                   />
                   {!cameraActive && !isEnrollmentComplete && (
                     <div className="absolute inset-0 flex items-center justify-center text-xs text-ink-muted">
@@ -965,14 +1071,11 @@ export default function EmployeesPage() {
 
                 {cameraActive && !isEnrollmentComplete && currentStep && (
                   <div className="pointer-events-none absolute -bottom-1 flex items-center gap-1 rounded-full bg-forest px-3 py-1 text-xs font-medium text-white">
-                    {currentStep.targetPose === "left" && (
+                    {currentStep.mode === "any_side" && (
                       <ArrowLeft className="h-3.5 w-3.5" />
                     )}
-                    {currentStep.targetPose === "right" && (
+                    {currentStep.mode === "other_side" && (
                       <ArrowRight className="h-3.5 w-3.5" />
-                    )}
-                    {currentStep.targetPose === "up" && (
-                      <ArrowUp className="h-3.5 w-3.5" />
                     )}
                     <span>{currentStep.title}</span>
                   </div>
@@ -996,6 +1099,25 @@ export default function EmployeesPage() {
                   liveHint
                 )}
               </p>
+
+              {showManualFallback &&
+                cameraActive &&
+                modelsReady &&
+                !isEnrollmentComplete && (
+                  <button
+                    type="button"
+                    disabled={manualBusy}
+                    onClick={() => void handleManualCapture()}
+                    className="vf-btn-ghost mt-2 min-h-[34px] border-moss/30 px-3.5 py-1 text-xs font-semibold text-forest disabled:opacity-60"
+                  >
+                    {manualBusy ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Camera className="h-3.5 w-3.5" />
+                    )}
+                    Capture Manually
+                  </button>
+                )}
 
               {isEnrollmentComplete && capturedAvatar?.previewUrl && (
                 <div className="mt-3 flex items-center gap-2.5 rounded-full border border-moss/25 bg-forest/5 px-3 py-1.5 text-xs">
@@ -1084,6 +1206,12 @@ export default function EmployeesPage() {
                   (emp.has_face_scan === undefined &&
                     (!emp.face_descriptors ||
                       emp.face_descriptors.length === 0));
+                const isOwnerEmp =
+                  ownerEmpIds.has(emp.id) ||
+                  (emp.email
+                    ? ownerEmails.has(emp.email.toLowerCase())
+                    : false);
+                const canManageEmp = profile.role === "owner" || !isOwnerEmp;
 
                 return (
                   <li key={emp.id} className="space-y-2.5 py-3.5">
@@ -1148,35 +1276,43 @@ export default function EmployeesPage() {
                       </div>
 
                       <div className="flex shrink-0 flex-wrap items-center justify-end gap-1">
-                        <button
-                          type="button"
-                          onClick={() => handleStartRescan(emp)}
-                          className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-semibold text-moss hover:bg-cream"
-                          title="Re-scan face"
-                        >
-                          <ScanFace className="h-3.5 w-3.5" />
-                          Re-Scan
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            isEditing
-                              ? setEditingId(null)
-                              : handleStartEditEmployee(rec)
-                          }
-                          className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium text-ink-soft hover:bg-cream"
-                        >
-                          <Pencil className="h-3.5 w-3.5" />
-                          {isEditing ? "Cancel" : "Edit"}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setDeactivateTarget(emp)}
-                          className="p-1.5 text-ink-muted hover:text-danger"
-                          title="Remove employee"
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
+                        {canManageEmp ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => handleStartRescan(emp)}
+                              className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-semibold text-moss hover:bg-cream"
+                              title="Re-scan face"
+                            >
+                              <ScanFace className="h-3.5 w-3.5" />
+                              Re-Scan
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                isEditing
+                                  ? setEditingId(null)
+                                  : handleStartEditEmployee(rec)
+                              }
+                              className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium text-ink-soft hover:bg-cream"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                              {isEditing ? "Cancel" : "Edit"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setDeactivateTarget(emp)}
+                              className="p-1.5 text-ink-muted hover:text-danger"
+                              title="Remove employee"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          </>
+                        ) : (
+                          <span className="rounded-full bg-cream px-2.5 py-1 text-[11px] font-semibold text-ink-muted">
+                            Owner
+                          </span>
+                        )}
                       </div>
                     </div>
 

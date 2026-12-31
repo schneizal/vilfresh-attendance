@@ -5,10 +5,12 @@ import type { Employee, RecognitionResult } from "@/types/attendance";
 // Self-hosted in public/models/ so kiosks work 100% offline in rural hubs
 const DEFAULT_MODEL_URL = process.env.NEXT_PUBLIC_FACE_MODEL_URL || "/models";
 
-// Lower Euclidean distance = closer match. 0.52 prioritizes high flexibility across lighting, glasses, and angles.
-export const MATCH_DISTANCE_THRESHOLD = 0.52;
+// Lower Euclidean distance = closer match. 0.54 balances accuracy with diverse lighting, glasses, beards, and angles.
+export const MATCH_DISTANCE_THRESHOLD = 0.54;
 // Require the best match to beat the runner-up employee by at least this margin
 export const AMBIGUITY_MARGIN = 0.04;
+// Reject tiny distant background faces (ratio of face width to shorter video dimension)
+export const MIN_FACE_SIZE_RATIO = 0.12;
 
 type FaceApiModule = typeof import("@vladmandic/face-api");
 
@@ -68,7 +70,7 @@ export async function warmupFaceModels(): Promise<void> {
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     await faceapi.detectSingleFace(
       canvas,
-      new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.38 })
+      new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.30 })
     );
     modelsWarmedUp = true;
   } catch {
@@ -141,13 +143,25 @@ export async function detectSingleFaceDescriptor(
   const faceapi = await getFaceApi();
 
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const detectionPromise = faceapi
-    .detectSingleFace(
-      video,
-      new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.38 })
-    )
-    .withFaceLandmarks()
-    .withFaceDescriptor();
+  const runTwoPassDetection = async () => {
+    const fast = await faceapi
+      .detectSingleFace(
+        video,
+        new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.30 })
+      )
+      .withFaceLandmarks()
+      .withFaceDescriptor();
+    if (fast) return fast;
+
+    // Fallback high-sensitivity pass for smaller faces, backlight, glasses, or darker tones
+    return faceapi
+      .detectSingleFace(
+        video,
+        new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.25 })
+      )
+      .withFaceLandmarks()
+      .withFaceDescriptor();
+  };
 
   const timeoutPromise = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
@@ -157,7 +171,7 @@ export async function detectSingleFaceDescriptor(
 
   let detection;
   try {
-    detection = await Promise.race([detectionPromise, timeoutPromise]);
+    detection = await Promise.race([runTwoPassDetection(), timeoutPromise]);
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
@@ -181,20 +195,21 @@ export async function detectSingleFaceDescriptor(
   const faceHeight = Math.max(1, chin.y - eyeMidY);
   const pitchRatio = (noseTip.y - eyeMidY) / faceHeight;
 
-  const faceSizeRatio = width / Math.max(1, video.videoWidth);
+  const faceSizeRatio =
+    width / Math.max(1, Math.min(video.videoWidth, video.videoHeight));
 
   const leftEar = computeEyeAspectRatio(pts, 36);
   const rightEar = computeEyeAspectRatio(pts, 42);
   const eyeAspectRatio = (leftEar + rightEar) / 2;
 
   let pose: HeadPoseDirection = "center";
-  if (yawRatio > 0.59) {
+  if (yawRatio > 0.55) {
     pose = "left";
-  } else if (yawRatio < 0.41) {
+  } else if (yawRatio < 0.45) {
     pose = "right";
-  } else if (pitchRatio < 0.36) {
+  } else if (pitchRatio < 0.38) {
     pose = "up";
-  } else if (pitchRatio > 0.54) {
+  } else if (pitchRatio > 0.55) {
     pose = "down";
   }
 
@@ -231,10 +246,10 @@ export function checkBasicLiveness(
   }
 
   const blinked =
-    earDelta > 0.022 ||
+    earDelta > 0.018 ||
     frame1.eyeAspectRatio < 0.22 ||
     frame2.eyeAspectRatio < 0.22;
-  const headTurned = yawDelta > 0.016 || pitchDelta > 0.016;
+  const headTurned = yawDelta > 0.014 || pitchDelta > 0.014;
 
   if (blinked || headTurned) {
     return { live: true };
@@ -287,8 +302,8 @@ export function checkLivenessSequence(frames: DetectedFaceSample[]): {
     if (frame.pitchRatio > maxPitch) maxPitch = frame.pitchRatio;
   }
 
-  const blinked = maxEar - minEar > 0.02 || minEar < 0.22;
-  const headTurned = maxYaw - minYaw > 0.015 || maxPitch - minPitch > 0.015;
+  const blinked = maxEar - minEar > 0.018 || minEar < 0.22;
+  const headTurned = maxYaw - minYaw > 0.013 || maxPitch - minPitch > 0.013;
 
   if (blinked || headTurned) {
     let bestSample = frames[0];
@@ -326,11 +341,17 @@ export type FaceBurstResult =
  */
 export async function captureVerifiedFaceBurst(
   video: HTMLVideoElement,
-  options?: { maxFrames?: number; intervalMs?: number; timeoutMs?: number }
+  options?: {
+    maxFrames?: number;
+    intervalMs?: number;
+    timeoutMs?: number;
+    minFaceSizeRatio?: number;
+  }
 ): Promise<FaceBurstResult> {
-  const maxFrames = options?.maxFrames ?? 5;
-  const intervalMs = options?.intervalMs ?? 200;
+  const maxFrames = options?.maxFrames ?? 6;
+  const intervalMs = options?.intervalMs ?? 220;
   const timeoutMs = options?.timeoutMs ?? 4000;
+  const minFaceSizeRatio = options?.minFaceSizeRatio ?? MIN_FACE_SIZE_RATIO;
 
   let frame1: DetectedFaceSample | null;
   try {
@@ -342,11 +363,12 @@ export async function captureVerifiedFaceBurst(
     throw err;
   }
 
-  if (!frame1) {
+  if (!frame1 || frame1.faceSizeRatio < minFaceSizeRatio) {
     return { status: "no_face" };
   }
 
   const frames: DetectedFaceSample[] = [frame1];
+  let consecutiveMisses = 0;
 
   for (let i = 1; i < maxFrames; i++) {
     await new Promise((resolve) => setTimeout(resolve, intervalMs));
@@ -364,10 +386,13 @@ export async function captureVerifiedFaceBurst(
       throw err;
     }
 
-    if (!next) {
-      if (frames.length >= 2) continue;
+    if (!next || next.faceSizeRatio < minFaceSizeRatio) {
+      consecutiveMisses += 1;
+      if (consecutiveMisses < 2) continue;
+      if (frames.length >= 2) break;
       return { status: "lost_face" };
     }
+    consecutiveMisses = 0;
 
     frames.push(next);
     const liveness = checkLivenessSequence(frames);

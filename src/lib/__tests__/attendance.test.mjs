@@ -74,14 +74,14 @@ function checkBasicLiveness(frame1, frame2) {
     return { live: false };
   }
   const blinked =
-    earDelta > 0.022 ||
+    earDelta > 0.018 ||
     frame1.eyeAspectRatio < 0.22 ||
     frame2.eyeAspectRatio < 0.22;
-  const headTurned = yawDelta > 0.016 || pitchDelta > 0.016;
+  const headTurned = yawDelta > 0.014 || pitchDelta > 0.014;
   return { live: blinked || headTurned };
 }
 
-function matchEmployeeFace(live, employees, threshold = 0.52, margin = 0.04) {
+function matchEmployeeFace(live, employees, threshold = 0.54, margin = 0.04) {
   let bestEmp;
   let best = Infinity;
   let second = Infinity;
@@ -156,8 +156,8 @@ function checkLivenessSequence(frames) {
     if (f.pitchRatio < minPitch) minPitch = f.pitchRatio;
     if (f.pitchRatio > maxPitch) maxPitch = f.pitchRatio;
   }
-  const blinked = maxEar - minEar > 0.02 || minEar < 0.22;
-  const headTurned = maxYaw - minYaw > 0.015 || maxPitch - minPitch > 0.015;
+  const blinked = maxEar - minEar > 0.018 || minEar < 0.22;
+  const headTurned = maxYaw - minYaw > 0.013 || maxPitch - minPitch > 0.013;
   if (blinked || headTurned) {
     let bestSample = frames[0];
     let bestScore = Infinity;

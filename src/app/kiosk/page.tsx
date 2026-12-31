@@ -61,6 +61,7 @@ const COPY = {
     lookingSub: "Face the camera clearly inside the frame.",
     blink: "Blink or turn slightly",
     notMatched: "Face not recognized",
+    notMatchedHint: "Move slightly closer or face the light.",
     notMatchedSub: "Adjust lighting or ask an Admin to re-scan your face.",
     ambiguous: "Multiple close matches",
     ambiguousSub: "Step closer alone in front of the camera and retry.",
@@ -78,6 +79,7 @@ const COPY = {
     lookingSub: "கேமராவின் நடுவில் தெளிவாக நிற்கவும்.",
     blink: "கண் சிமிட்டவும் அல்லது லேசாக அசையவும்",
     notMatched: "முகம் அடையாளம் காணப்படவில்லை",
+    notMatchedHint: "அருகில் வரவும் அல்லது வெளிச்சத்தை நோக்கி நிற்கவும்.",
     notMatchedSub: "வெளிச்சத்தைச் சரிசெய்யவும் அல்லது நிர்வாகியை அணுகவும்.",
     ambiguous: "ஒன்றுக்கு மேற்பட்ட முகங்கள் பொருந்துகின்றன",
     ambiguousSub: "தனியாகக் கேமரா அருகில் நின்று மீண்டும் முயற்சிக்கவும்.",
@@ -100,6 +102,7 @@ export default function KioskPage() {
   const lastScanRef = useRef<number>(0);
   const scanningRef = useRef<boolean>(false);
   const timeoutStreakRef = useRef<number>(0);
+  const unmatchedStreakRef = useRef<number>(0);
 
   const { devices, selectedDeviceId, setSelectedDeviceId, refreshDevices } =
     useCameraDevices();
@@ -225,6 +228,14 @@ export default function KioskPage() {
       } catch (err) {
         if (isCancelled()) return;
         if (err instanceof DOMException && err.name === "AbortError") return;
+        if (
+          deviceId &&
+          err instanceof DOMException &&
+          (err.name === "OverconstrainedError" || err.name === "NotFoundError")
+        ) {
+          setSelectedDeviceId("");
+          return;
+        }
         const isDenied =
           err instanceof DOMException &&
           (err.name === "NotAllowedError" || err.name === "PermissionDeniedError");
@@ -236,7 +247,7 @@ export default function KioskPage() {
         });
       }
     },
-    [refreshDevices, stopCamera]
+    [refreshDevices, setSelectedDeviceId, stopCamera]
   );
 
   // Track online/offline & auto-sync queued check-ins
@@ -380,11 +391,13 @@ export default function KioskPage() {
     };
   }, []);
 
-  // Periodic employee sync & 2-min heartbeat
+  // Periodic employee sync (every 2 min + on focus) & 2-min heartbeat
   useEffect(() => {
     if (authLoading || !isAuthorized) return;
-    const interval = window.setInterval(async () => {
+    let lastRefreshAt = Date.now();
+    const syncEmployees = async () => {
       if (!navigator.onLine) return;
+      lastRefreshAt = Date.now();
       try {
         const refreshed = kioskSession
           ? await listKioskEmployees(kioskSession.device_token)
@@ -393,8 +406,20 @@ export default function KioskPage() {
       } catch {
         // Silent
       }
-    }, 5 * 60 * 1000);
-    return () => window.clearInterval(interval);
+    };
+    const interval = window.setInterval(() => void syncEmployees(), 2 * 60 * 1000);
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === "visible" && Date.now() - lastRefreshAt > 45_000) {
+        void syncEmployees();
+      }
+    };
+    window.addEventListener("focus", onFocusOrVisible);
+    document.addEventListener("visibilitychange", onFocusOrVisible);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener("focus", onFocusOrVisible);
+      document.removeEventListener("visibilitychange", onFocusOrVisible);
+    };
   }, [authLoading, isAuthorized, kioskSession]);
 
   useEffect(() => {
@@ -459,7 +484,7 @@ export default function KioskPage() {
       setLowLight(luma < 52);
 
       const burst = await captureVerifiedFaceBurst(videoRef.current, {
-        maxFrames: 4,
+        maxFrames: 6,
         intervalMs: 220,
       });
 
@@ -480,6 +505,7 @@ export default function KioskPage() {
       timeoutStreakRef.current = 0;
 
       if (burst.status === "no_face" || burst.status === "lost_face") {
+        lastScanRef.current = Date.now() + 2000;
         setStatusMsg({
           kind: "neutral",
           title: t.looking,
@@ -489,6 +515,7 @@ export default function KioskPage() {
       }
 
       if (burst.status === "liveness_failed") {
+        lastScanRef.current = Date.now() + 2500;
         setStatusMsg({
           kind: "neutral",
           title: t.blink,
@@ -507,13 +534,17 @@ export default function KioskPage() {
         return;
       }
       if (!match.matched || !match.employee) {
+        unmatchedStreakRef.current += 1;
         setStatusMsg({
           kind: "neutral",
           title: t.notMatched,
-          subtitle: t.notMatchedSub,
+          subtitle:
+            unmatchedStreakRef.current >= 2 ? t.notMatchedSub : t.notMatchedHint,
         });
         return;
       }
+
+      unmatchedStreakRef.current = 0;
 
       const result = kioskSession
         ? await recordKioskAttendanceViaRpc(
@@ -580,6 +611,7 @@ export default function KioskPage() {
     t.looking,
     t.lookingSub,
     t.notMatched,
+    t.notMatchedHint,
     t.notMatchedSub,
   ]);
 
