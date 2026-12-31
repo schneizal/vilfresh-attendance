@@ -12,6 +12,10 @@ import {
   SwitchCamera,
 } from "lucide-react";
 import {
+  PermissionHelpCard,
+  type PermissionProblemReason,
+} from "@/components/PermissionHelpCard";
+import {
   playChimeTone,
   SuccessTickOverlay,
 } from "@/components/SuccessTickOverlay";
@@ -93,7 +97,10 @@ export function GuidedFaceEnrollment({
   const [liveHint, setLiveHint] = useState(
     "Start scan to capture 4 angles & portrait"
   );
-  const [camError, setCamError] = useState<string | null>(null);
+  const [camError, setCamError] = useState<{
+    reason: PermissionProblemReason;
+    message: string;
+  } | null>(null);
 
   const currentStepIndex = samples.length;
   const isComplete = currentStepIndex >= ENROLLMENT_STEPS.length;
@@ -132,11 +139,15 @@ export function GuidedFaceEnrollment({
         }
       } catch (err) {
         if (err instanceof DOMException && err.name === "AbortError") return;
-        setCamError(
-          err instanceof Error
-            ? err.message
-            : "Camera access denied. Allow camera permissions."
-        );
+        const isDenied =
+          err instanceof DOMException &&
+          (err.name === "NotAllowedError" || err.name === "PermissionDeniedError");
+        setCamError({
+          reason: isDenied ? "denied" : "unavailable",
+          message: isDenied
+            ? "Camera access is turned off for this site. Follow the steps below to turn it on."
+            : "We could not open your camera. Make sure no other app is using it and try again.",
+        });
       }
     },
     [facingMode, stopCamera]
@@ -148,11 +159,12 @@ export function GuidedFaceEnrollment({
       .then(() => {
         if (mounted) setModelsReady(true);
       })
-      .catch((err) => {
+      .catch(() => {
         if (mounted) {
-          setCamError(
-            err instanceof Error ? err.message : "Could not load face models."
-          );
+          setCamError({
+            reason: "unavailable",
+            message: "Could not load the face scanner. Please check your internet connection and tap Try Again.",
+          });
         }
       });
 
@@ -353,9 +365,12 @@ export function GuidedFaceEnrollment({
       </div>
 
       {camError && (
-        <p className="rounded-xl border border-danger/25 bg-red-50/70 px-3 py-2 text-xs text-danger">
-          {camError}
-        </p>
+        <PermissionHelpCard
+          kind="camera"
+          reason={camError.reason}
+          message={camError.message}
+          onRetry={() => void startCamera()}
+        />
       )}
 
       {lowLightWarn && cameraActive && (
@@ -455,7 +470,7 @@ export function GuidedFaceEnrollment({
           {!modelsReady && cameraActive ? (
             <span className="inline-flex items-center gap-1.5">
               <Loader2 className="h-3.5 w-3.5 animate-spin text-moss" />
-              Loading face models...
+              Getting camera ready...
             </span>
           ) : (
             liveHint

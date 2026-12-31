@@ -8,6 +8,39 @@ export interface GeoLocationData {
   capturedAt: string;
 }
 
+export type LocationErrorCode =
+  | "PERMISSION_DENIED"
+  | "POSITION_UNAVAILABLE"
+  | "TIMEOUT"
+  | "WEAK_SIGNAL"
+  | "UNSUPPORTED";
+
+export class LocationCaptureError extends Error {
+  code: LocationErrorCode;
+
+  constructor(code: LocationErrorCode, message: string) {
+    super(message);
+    this.name = "LocationCaptureError";
+    this.code = code;
+  }
+}
+
+export async function getPermissionState(
+  name: "geolocation" | "camera"
+): Promise<"granted" | "denied" | "prompt" | "unknown"> {
+  if (typeof navigator === "undefined" || !navigator.permissions?.query) {
+    return "unknown";
+  }
+  try {
+    const status = await navigator.permissions.query({
+      name: name as PermissionName,
+    });
+    return status.state;
+  } catch {
+    return "unknown";
+  }
+}
+
 export function buildGoogleMapsUrl(lat: number, lng: number): string {
   return `https://www.google.com/maps?q=${lat.toFixed(6)},${lng.toFixed(6)}`;
 }
@@ -57,7 +90,12 @@ export function captureCurrentLocation(options?: {
 }): Promise<GeoLocationData> {
   return new Promise((resolve, reject) => {
     if (typeof navigator === "undefined" || !navigator.geolocation) {
-      reject(new Error("GPS Geolocation is not supported by this browser."));
+      reject(
+        new LocationCaptureError(
+          "UNSUPPORTED",
+          "Your phone or browser does not support location sharing. Try opening this page in Chrome or Safari."
+        )
+      );
       return;
     }
 
@@ -72,8 +110,9 @@ export function captureCurrentLocation(options?: {
           accuracy > options.maxAccuracyMeters
         ) {
           reject(
-            new Error(
-              `GPS signal is too weak (±${accuracy}m). Move near a window or outdoors and retry.`
+            new LocationCaptureError(
+              "WEAK_SIGNAL",
+              "Location signal is weak right now. Step near a window or outdoors and tap Try Again."
             )
           );
           return;
@@ -94,13 +133,28 @@ export function captureCurrentLocation(options?: {
         });
       },
       (err) => {
-        const message =
-          err.code === err.PERMISSION_DENIED
-            ? "Location permission denied. You must allow GPS access to use Remote Check-In."
-            : err.code === err.POSITION_UNAVAILABLE
-            ? "GPS location is unavailable. Turn on Location Services on your device."
-            : "GPS request timed out. Move near a window or retry.";
-        reject(new Error(message));
+        if (err.code === err.PERMISSION_DENIED) {
+          reject(
+            new LocationCaptureError(
+              "PERMISSION_DENIED",
+              "Location access is turned off for this site. Follow the quick steps below to turn it on."
+            )
+          );
+        } else if (err.code === err.POSITION_UNAVAILABLE) {
+          reject(
+            new LocationCaptureError(
+              "POSITION_UNAVAILABLE",
+              "Could not find your location. Make sure your phone's Location / GPS switch is turned ON."
+            )
+          );
+        } else {
+          reject(
+            new LocationCaptureError(
+              "TIMEOUT",
+              "Finding your location took too long. Step near a window or outdoors and tap Try Again."
+            )
+          );
+        }
       },
       {
         enableHighAccuracy: true,

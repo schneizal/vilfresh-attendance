@@ -149,8 +149,8 @@ export default function MyAttendancePage() {
 
       {!fetching && !employee && (
         <p className="rounded-xl border border-moss/25 bg-white px-4 py-3 text-xs text-ink-soft shadow-sm">
-          Your employee schedule is not linked yet. Ask an Admin to register you
-          with {profile.email}.
+          Your account is not linked to a staff profile yet. Please ask your
+          supervisor or hub admin to link {profile.email}.
         </p>
       )}
 
@@ -222,7 +222,7 @@ export default function MyAttendancePage() {
             }}
             className="text-xs font-semibold text-moss hover:underline"
           >
-            Send test push
+            Test phone alerts
           </button>
         </div>
 

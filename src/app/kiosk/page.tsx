@@ -14,6 +14,10 @@ import {
 } from "lucide-react";
 import { PageLoader } from "@/components/PageLoader";
 import {
+  PermissionHelpCard,
+  type PermissionProblemReason,
+} from "@/components/PermissionHelpCard";
+import {
   playSuccessChime,
   SuccessTickOverlay,
 } from "@/components/SuccessTickOverlay";
@@ -119,7 +123,10 @@ export default function KioskPage() {
     subtitle: string;
   } | null>(null);
   const [initError, setInitError] = useState<string | null>(null);
-  const [cameraError, setCameraError] = useState<string | null>(null);
+  const [cameraError, setCameraError] = useState<{
+    reason: PermissionProblemReason;
+    message: string;
+  } | null>(null);
   const [location, setLocation] = useState<GeoLocationData | null>(null);
   const [locationStatus, setLocationStatus] = useState<string>("Locating...");
 
@@ -218,11 +225,15 @@ export default function KioskPage() {
       } catch (err) {
         if (isCancelled()) return;
         if (err instanceof DOMException && err.name === "AbortError") return;
-        setCameraError(
-          err instanceof Error
-            ? err.message
-            : "Unable to access camera. Check browser permissions."
-        );
+        const isDenied =
+          err instanceof DOMException &&
+          (err.name === "NotAllowedError" || err.name === "PermissionDeniedError");
+        setCameraError({
+          reason: isDenied ? "denied" : "unavailable",
+          message: isDenied
+            ? "Camera permission is blocked on this kiosk. Follow the steps below to turn it on."
+            : "Camera could not start. Check that the camera is plugged in and not used by another app.",
+        });
       }
     },
     [refreshDevices, stopCamera]
@@ -706,25 +717,34 @@ export default function KioskPage() {
         </div>
       )}
 
-      {(initError || cameraError) && (
+      {initError && (
         <div
           role="alert"
           className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-danger/40 bg-danger/15 px-3.5 py-2 text-xs text-red-100"
         >
           <span className="flex items-center gap-2">
             <AlertTriangle className="h-4 w-4 shrink-0" />
-            {[initError, cameraError].filter(Boolean).join(" · ")}
+            {initError}
           </span>
           <button
             type="button"
-            onClick={() => {
-              setInitAttempt((n) => n + 1);
-              setCameraRetryTick((n) => n + 1);
-            }}
+            onClick={() => setInitAttempt((n) => n + 1)}
             className="rounded-full border border-white/25 bg-white/10 px-3 py-1 text-[11px] font-semibold text-white hover:bg-white/20"
           >
             Retry
           </button>
+        </div>
+      )}
+
+      {cameraError && (
+        <div className="mt-3">
+          <PermissionHelpCard
+            kind="camera"
+            reason={cameraError.reason}
+            message={cameraError.message}
+            dark
+            onRetry={() => setCameraRetryTick((n) => n + 1)}
+          />
         </div>
       )}
 
@@ -759,7 +779,7 @@ export default function KioskPage() {
           {!modelsReady ? (
             <>
               <Loader2 className="h-3 w-3 animate-spin text-gold-light" />
-              <span>Loading offline AI models...</span>
+              <span>Getting scanner ready...</span>
             </>
           ) : !cameraReady ? (
             <span>Starting camera...</span>

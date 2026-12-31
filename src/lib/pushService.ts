@@ -26,12 +26,30 @@ export function isPushSupported(): boolean {
 
 export async function getActivePushSubscription(): Promise<PushSubscription | null> {
   if (!isPushSupported()) return null;
+  if (Notification.permission === "denied") return null;
   try {
-    const reg = await navigator.serviceWorker.ready;
+    const reg =
+      (await navigator.serviceWorker.getRegistration("/")) ??
+      (await navigator.serviceWorker.getRegistration());
+    if (!reg) return null;
     return await reg.pushManager.getSubscription();
   } catch {
     return null;
   }
+}
+
+async function waitForServiceWorkerReady(timeoutMs = 8000): Promise<ServiceWorkerRegistration> {
+  const reg = await navigator.serviceWorker.register("/sw.js");
+  if (reg.active) return reg;
+  return await Promise.race([
+    navigator.serviceWorker.ready,
+    new Promise<never>((_, reject) =>
+      setTimeout(
+        () => reject(new Error("Service worker took too long to activate. Reload the page and try again.")),
+        timeoutMs
+      )
+    ),
+  ]);
 }
 
 export async function subscribeDeviceToPush(params: {
@@ -50,15 +68,22 @@ export async function subscribeDeviceToPush(params: {
     throw new Error("Push VAPID public key is not configured.");
   }
 
-  const permission = await Notification.requestPermission();
-  if (permission !== "granted") {
+  if (Notification.permission === "denied") {
     throw new Error(
-      "Notification permission was blocked. Enable notifications in your browser settings."
+      "Notifications are blocked in your browser. Click the lock/settings icon in the address bar, allow Notifications, then try again."
     );
   }
 
-  const reg = await navigator.serviceWorker.register("/sw.js");
-  await navigator.serviceWorker.ready;
+  const permission = await Notification.requestPermission();
+  if (permission !== "granted") {
+    throw new Error(
+      permission === "denied"
+        ? "Notifications were blocked. Allow Notifications in your browser's site settings (address bar icon) and try again."
+        : "Notification permission was dismissed. Click Alerts again and choose Allow."
+    );
+  }
+
+  const reg = await waitForServiceWorkerReady();
 
   let subscription = await reg.pushManager.getSubscription();
   if (!subscription) {
@@ -115,14 +140,21 @@ export async function unsubscribeDeviceFromPush(): Promise<void> {
   if (!sub) return;
 
   const endpoint = sub.endpoint;
-  await sub.unsubscribe();
+  const unsubscribed = await sub.unsubscribe();
+  if (!unsubscribed) {
+    throw new Error("Could not turn off push notifications in this browser.");
+  }
 
   const supabase = getSupabaseClient();
   if (supabase) {
-    await supabase
-      .from("push_subscriptions")
-      .update({ is_active: false })
-      .eq("endpoint", endpoint);
+    try {
+      await supabase
+        .from("push_subscriptions")
+        .update({ is_active: false })
+        .eq("endpoint", endpoint);
+    } catch {
+      // Browser subscription is already removed; ignore DB sync errors
+    }
   }
 }
 

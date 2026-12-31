@@ -70,18 +70,18 @@ function checkBasicLiveness(frame1, frame2) {
   const earDelta = Math.abs(frame1.eyeAspectRatio - frame2.eyeAspectRatio);
   const yawDelta = Math.abs(frame1.yawRatio - frame2.yawRatio);
   const pitchDelta = Math.abs(frame1.pitchRatio - frame2.pitchRatio);
-  if (euclideanDistance(frame1.descriptor, frame2.descriptor) > 0.42) {
+  if (euclideanDistance(frame1.descriptor, frame2.descriptor) > 0.48) {
     return { live: false };
   }
   const blinked =
-    earDelta > 0.03 ||
-    frame1.eyeAspectRatio < 0.21 ||
-    frame2.eyeAspectRatio < 0.21;
-  const headTurned = yawDelta > 0.024 || pitchDelta > 0.024;
+    earDelta > 0.022 ||
+    frame1.eyeAspectRatio < 0.22 ||
+    frame2.eyeAspectRatio < 0.22;
+  const headTurned = yawDelta > 0.016 || pitchDelta > 0.016;
   return { live: blinked || headTurned };
 }
 
-function matchEmployeeFace(live, employees, threshold = 0.48, margin = 0.055) {
+function matchEmployeeFace(live, employees, threshold = 0.52, margin = 0.04) {
   let bestEmp;
   let best = Infinity;
   let second = Infinity;
@@ -146,7 +146,7 @@ function checkLivenessSequence(frames) {
   let minPitch = Infinity;
   let maxPitch = -Infinity;
   for (const f of frames) {
-    if (euclideanDistance(anchor.descriptor, f.descriptor) > 0.44) {
+    if (euclideanDistance(anchor.descriptor, f.descriptor) > 0.48) {
       return { live: false, reason: "Face changed during verification. Hold steady and retry." };
     }
     if (f.eyeAspectRatio < minEar) minEar = f.eyeAspectRatio;
@@ -156,8 +156,8 @@ function checkLivenessSequence(frames) {
     if (f.pitchRatio < minPitch) minPitch = f.pitchRatio;
     if (f.pitchRatio > maxPitch) maxPitch = f.pitchRatio;
   }
-  const blinked = maxEar - minEar > 0.028 || minEar < 0.21;
-  const headTurned = maxYaw - minYaw > 0.022 || maxPitch - minPitch > 0.022;
+  const blinked = maxEar - minEar > 0.02 || minEar < 0.22;
+  const headTurned = maxYaw - minYaw > 0.015 || maxPitch - minPitch > 0.015;
   if (blinked || headTurned) {
     let bestSample = frames[0];
     let bestScore = Infinity;

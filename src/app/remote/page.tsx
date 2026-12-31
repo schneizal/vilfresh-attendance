@@ -2,8 +2,12 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Camera, ExternalLink, MapPin, RefreshCw, ScanFace, SunMedium, Video } from "lucide-react";
+import { Camera, CheckCircle2, ExternalLink, MapPin, RefreshCw, ScanFace, SunMedium, Video } from "lucide-react";
 import { PageLoader } from "@/components/PageLoader";
+import {
+  PermissionHelpCard,
+  type PermissionProblemReason,
+} from "@/components/PermissionHelpCard";
 import {
   playSuccessChime,
   SuccessTickOverlay,
@@ -21,6 +25,7 @@ import {
 import {
   buildGoogleMapsUrl,
   captureCurrentLocation,
+  LocationCaptureError,
   type GeoLocationData,
 } from "@/lib/locationService";
 import { getSupabaseClient } from "@/lib/supabase";
@@ -41,6 +46,12 @@ export default function RemoteCheckInPage() {
   const [location, setLocation] = useState<GeoLocationData | null>(null);
   const [locating, setLocating] = useState(false);
   const [locationError, setLocationError] = useState<string | null>(null);
+  const [locationProblem, setLocationProblem] =
+    useState<PermissionProblemReason | null>(null);
+  const [cameraProblem, setCameraProblem] = useState<{
+    reason: PermissionProblemReason;
+    message: string;
+  } | null>(null);
   const [reason, setReason] = useState("");
 
   const [modelsReady, setModelsReady] = useState(false);
@@ -115,6 +126,7 @@ export default function RemoteCheckInPage() {
   const startCamera = useCallback(
     async (deviceId?: string) => {
       stopCamera();
+      setCameraProblem(null);
       try {
         const chosenId = deviceId ?? selectedDeviceId;
         const constraints: MediaTrackConstraints = chosenId
@@ -148,11 +160,14 @@ export default function RemoteCheckInPage() {
         }
       } catch (err) {
         if (err instanceof DOMException && err.name === "AbortError") return;
-        setResultMsg({
-          kind: "err",
-          title: "Camera unavailable",
-          subtitle:
-            err instanceof Error ? err.message : "Allow camera permission.",
+        const isDenied =
+          err instanceof DOMException &&
+          (err.name === "NotAllowedError" || err.name === "PermissionDeniedError");
+        setCameraProblem({
+          reason: isDenied ? "denied" : "unavailable",
+          message: isDenied
+            ? "Camera access is turned off for this site. Follow the steps below to turn it on."
+            : "We could not open your camera. Make sure no other app is using it and try again.",
         });
       }
     },
@@ -162,6 +177,7 @@ export default function RemoteCheckInPage() {
   const fetchLocation = useCallback(async () => {
     setLocating(true);
     setLocationError(null);
+    setLocationProblem(null);
     try {
       const loc = await captureCurrentLocation({
         freshOnly: true,
@@ -170,9 +186,21 @@ export default function RemoteCheckInPage() {
       setLocation(loc);
     } catch (err) {
       setLocation(null);
-      setLocationError(
-        err instanceof Error ? err.message : "Could not detect GPS location."
-      );
+      if (err instanceof LocationCaptureError) {
+        setLocationError(err.message);
+        setLocationProblem(
+          err.code === "PERMISSION_DENIED"
+            ? "denied"
+            : err.code === "WEAK_SIGNAL"
+            ? "weak"
+            : err.code === "TIMEOUT"
+            ? "timeout"
+            : "unavailable"
+        );
+      } else {
+        setLocationError("Could not find your location right now.");
+        setLocationProblem("unavailable");
+      }
     } finally {
       setLocating(false);
     }
@@ -203,15 +231,15 @@ export default function RemoteCheckInPage() {
     if (!linkedEmployee) {
       setResultMsg({
         kind: "err",
-        title: "No face profile linked to your account",
-        subtitle: `Ask an Admin to register your face under ${profile?.email}.`,
+        title: "Your face is not set up yet",
+        subtitle: `Please ask your supervisor or hub admin to add your face scan for ${profile?.email}.`,
       });
       return;
     }
     if (!videoRef.current || !cameraActive || !modelsReady) {
       setResultMsg({
         kind: "err",
-        title: "Start camera first",
+        title: "Please tap 'Start Camera' first",
       });
       return;
     }
@@ -228,16 +256,28 @@ export default function RemoteCheckInPage() {
         });
         setLocation(liveLocation);
         setLocationError(null);
+        setLocationProblem(null);
       } catch (locErr) {
         setLocation(null);
         const msg =
           locErr instanceof Error
             ? locErr.message
-            : "Live GPS location is required to complete Remote Check-In.";
+            : "We need your current location to finish checking in.";
         setLocationError(msg);
+        if (locErr instanceof LocationCaptureError) {
+          setLocationProblem(
+            locErr.code === "PERMISSION_DENIED"
+              ? "denied"
+              : locErr.code === "WEAK_SIGNAL"
+              ? "weak"
+              : locErr.code === "TIMEOUT"
+              ? "timeout"
+              : "unavailable"
+          );
+        }
         setResultMsg({
           kind: "err",
-          title: "Live GPS Required",
+          title: "Location Needed",
           subtitle: msg,
         });
         return;
@@ -246,16 +286,13 @@ export default function RemoteCheckInPage() {
       const luma = estimateVideoBrightness(videoRef.current);
       setLowLight(luma < 52);
 
-      const burst = await captureVerifiedFaceBurst(videoRef.current, {
-        maxFrames: 4,
-        intervalMs: 220,
-      });
+      const burst = await captureVerifiedFaceBurst(videoRef.current);
 
       if (burst.status === "timeout") {
         setResultMsg({
           kind: "err",
-          title: "Camera verification timed out",
-          subtitle: "Hold steady in good lighting and try again.",
+          title: "Taking a bit long — let's try again",
+          subtitle: "Hold your phone steady in good light and tap the button again.",
         });
         return;
       }
@@ -263,8 +300,8 @@ export default function RemoteCheckInPage() {
       if (burst.status === "no_face") {
         setResultMsg({
           kind: "err",
-          title: "No face detected",
-          subtitle: "Face the camera in good lighting.",
+          title: "We couldn't see your face",
+          subtitle: "Look straight into the camera in good light and try again.",
         });
         return;
       }
@@ -272,8 +309,8 @@ export default function RemoteCheckInPage() {
       if (burst.status === "lost_face") {
         setResultMsg({
           kind: "err",
-          title: "Face lost during verification",
-          subtitle: "Stay in front of the camera and retry.",
+          title: "Face moved out of view",
+          subtitle: "Keep your face inside the camera box and try again.",
         });
         return;
       }
@@ -281,8 +318,8 @@ export default function RemoteCheckInPage() {
       if (burst.status === "liveness_failed") {
         setResultMsg({
           kind: "err",
-          title: "Liveness check failed",
-          subtitle: burst.reason,
+          title: "Blink or move slightly",
+          subtitle: "Please blink once or slightly turn your head while scanning.",
         });
         return;
       }
@@ -291,8 +328,8 @@ export default function RemoteCheckInPage() {
       if (match.ambiguous || !match.matched) {
         setResultMsg({
           kind: "err",
-          title: "Face does not match your account",
-          subtitle: `Expected ${linkedEmployee.full_name} (${linkedEmployee.employee_code}).`,
+          title: "Face didn't match your account",
+          subtitle: `Make sure you are in good lighting (expected ${linkedEmployee.full_name}).`,
         });
         return;
       }
@@ -345,14 +382,53 @@ export default function RemoteCheckInPage() {
   return (
     <div className="animate-vf-in mx-auto max-w-xl space-y-6">
       <div>
-        <p className="vf-eyebrow">Live GPS Verification</p>
+        <p className="vf-eyebrow">Field &amp; Off-Site Check-In</p>
         <h1 className="font-display mt-1 text-3xl font-medium tracking-tight text-ink">
           Remote Check-In
         </h1>
         <p className="mt-0.5 text-sm text-ink-muted">
-          {profile.full_name} · Field &amp; off-site attendance recorded
-          directly with live GPS.
+          {profile.full_name} · Two quick steps: share your location, then take
+          a quick selfie.
         </p>
+      </div>
+
+      {/* Simple 2-Step Visual Guide */}
+      <div className="grid grid-cols-2 gap-2.5 text-xs">
+        <div
+          className={`flex items-center gap-2 rounded-xl border px-3.5 py-2.5 font-medium ${
+            location
+              ? "border-forest/30 bg-forest/10 text-forest"
+              : "border-gold/40 bg-gold/10 text-[#7c5b14]"
+          }`}
+        >
+          {location ? (
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-forest" />
+          ) : (
+            <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-gold text-[11px] font-bold text-forest-deep">
+              1
+            </span>
+          )}
+          <span>{location ? "Location Ready" : "Step 1: Turn on Location"}</span>
+        </div>
+
+        <div
+          className={`flex items-center gap-2 rounded-xl border px-3.5 py-2.5 font-medium ${
+            !location
+              ? "border-line bg-cream-d/50 text-ink-muted"
+              : cameraActive
+              ? "border-forest/30 bg-forest/10 text-forest"
+              : "border-moss/30 bg-white text-ink"
+          }`}
+        >
+          {cameraActive ? (
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-forest" />
+          ) : (
+            <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-cream-d text-[11px] font-bold text-ink">
+              2
+            </span>
+          )}
+          <span>Step 2: Take Selfie</span>
+        </div>
       </div>
 
       {!loadingEmployee && !linkedEmployee && (
@@ -360,8 +436,8 @@ export default function RemoteCheckInPage() {
           role="alert"
           className="rounded-xl border border-danger/25 bg-red-50/70 px-4 py-2.5 text-xs font-medium text-danger"
         >
-          No face profile linked to <strong>{profile.email}</strong> yet. Ask an
-          Admin to register your face first.
+          Your face is not set up for <strong>{profile.email}</strong> yet.
+          Please ask your supervisor or hub admin to add your face scan first.
         </p>
       )}
 
@@ -383,16 +459,16 @@ export default function RemoteCheckInPage() {
                   }`}
                 >
                   {location.accuracy <= 50
-                    ? `Excellent ±${location.accuracy}m`
+                    ? "Location Accurate"
                     : location.accuracy <= 250
-                    ? `Fair ±${location.accuracy}m`
-                    : `Weak ±${location.accuracy}m`}
+                    ? "Location Ready"
+                    : "Weak Signal — step outside"}
                 </span>
               </div>
             ) : locationError ? (
               <span className="text-danger">{locationError}</span>
             ) : (
-              <span className="text-ink-muted">Detecting GPS location...</span>
+              <span className="text-ink-muted">Finding your location...</span>
             )}
           </div>
 
@@ -427,33 +503,52 @@ export default function RemoteCheckInPage() {
             id="remote-reason"
             value={reason}
             onChange={(e) => setReason(e.target.value)}
-            placeholder="Reason (e.g., Field milk collection, off-site visit)"
+            placeholder="Where are you working today? (optional, e.g. Milk route)"
             className="vf-input"
           />
         </div>
       </div>
 
-      {/* Camera Verification — Locked until Live GPS is Active */}
+      {/* Camera Verification — Locked until Location is Active */}
       {!location ? (
-        <div className="vf-card space-y-3 p-6 text-center">
-          <p className="text-sm font-semibold text-ink">
-            GPS Location Required
-          </p>
-          <p className="text-xs text-ink-muted">
-            Enable device GPS to check in.
-          </p>
-          <button
-            type="button"
-            disabled={locating}
-            onClick={() => void fetchLocation()}
-            className="vf-btn-primary"
-          >
-            <MapPin className="h-3.5 w-3.5" />
-            {locating ? "Detecting Live GPS..." : "Allow & Detect Live GPS"}
-          </button>
-        </div>
+        locationProblem ? (
+          <PermissionHelpCard
+            kind="location"
+            reason={locationProblem}
+            message={locationError}
+            busy={locating}
+            onRetry={() => void fetchLocation()}
+          />
+        ) : (
+          <div className="vf-card space-y-3 p-6 text-center">
+            <p className="text-sm font-semibold text-ink">
+              Finding Your Location...
+            </p>
+            <p className="text-xs text-ink-muted">
+              If your phone asks to allow Location, please tap{" "}
+              <strong>Allow</strong>.
+            </p>
+            <button
+              type="button"
+              disabled={locating}
+              onClick={() => void fetchLocation()}
+              className="vf-btn-primary"
+            >
+              <MapPin className="h-3.5 w-3.5" />
+              {locating ? "Finding Location..." : "Allow & Find Location"}
+            </button>
+          </div>
+        )
       ) : (
         <div className="vf-card space-y-3 p-5">
+          {cameraProblem && (
+            <PermissionHelpCard
+              kind="camera"
+              reason={cameraProblem.reason}
+              message={cameraProblem.message}
+              onRetry={() => void startCamera()}
+            />
+          )}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 text-xs text-ink">
               <Video className="h-4 w-4 text-moss" />

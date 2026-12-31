@@ -5,10 +5,10 @@ import type { Employee, RecognitionResult } from "@/types/attendance";
 // Self-hosted in public/models/ so kiosks work 100% offline in rural hubs
 const DEFAULT_MODEL_URL = process.env.NEXT_PUBLIC_FACE_MODEL_URL || "/models";
 
-// Lower Euclidean distance = closer match. 0.48 is a reliable production balance.
-export const MATCH_DISTANCE_THRESHOLD = 0.48;
+// Lower Euclidean distance = closer match. 0.52 prioritizes high flexibility across lighting, glasses, and angles.
+export const MATCH_DISTANCE_THRESHOLD = 0.52;
 // Require the best match to beat the runner-up employee by at least this margin
-export const AMBIGUITY_MARGIN = 0.055;
+export const AMBIGUITY_MARGIN = 0.04;
 
 type FaceApiModule = typeof import("@vladmandic/face-api");
 
@@ -68,7 +68,7 @@ export async function warmupFaceModels(): Promise<void> {
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     await faceapi.detectSingleFace(
       canvas,
-      new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.5 })
+      new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.38 })
     );
     modelsWarmedUp = true;
   } catch {
@@ -144,7 +144,7 @@ export async function detectSingleFaceDescriptor(
   const detectionPromise = faceapi
     .detectSingleFace(
       video,
-      new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.5 })
+      new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.38 })
     )
     .withFaceLandmarks()
     .withFaceDescriptor();
@@ -223,7 +223,7 @@ export function checkBasicLiveness(
   const pitchDelta = Math.abs(frame1.pitchRatio - frame2.pitchRatio);
 
   const selfDistance = euclideanDistance(frame1.descriptor, frame2.descriptor);
-  if (selfDistance > 0.42) {
+  if (selfDistance > 0.48) {
     return {
       live: false,
       reason: "Face changed during verification. Hold steady and retry.",
@@ -231,10 +231,10 @@ export function checkBasicLiveness(
   }
 
   const blinked =
-    earDelta > 0.03 ||
-    frame1.eyeAspectRatio < 0.21 ||
-    frame2.eyeAspectRatio < 0.21;
-  const headTurned = yawDelta > 0.024 || pitchDelta > 0.024;
+    earDelta > 0.022 ||
+    frame1.eyeAspectRatio < 0.22 ||
+    frame2.eyeAspectRatio < 0.22;
+  const headTurned = yawDelta > 0.016 || pitchDelta > 0.016;
 
   if (blinked || headTurned) {
     return { live: true };
@@ -273,7 +273,7 @@ export function checkLivenessSequence(frames: DetectedFaceSample[]): {
   let maxPitch = -Infinity;
 
   for (const frame of frames) {
-    if (euclideanDistance(anchor.descriptor, frame.descriptor) > 0.44) {
+    if (euclideanDistance(anchor.descriptor, frame.descriptor) > 0.48) {
       return {
         live: false,
         reason: "Face changed during verification. Hold steady and retry.",
@@ -287,8 +287,8 @@ export function checkLivenessSequence(frames: DetectedFaceSample[]): {
     if (frame.pitchRatio > maxPitch) maxPitch = frame.pitchRatio;
   }
 
-  const blinked = maxEar - minEar > 0.028 || minEar < 0.21;
-  const headTurned = maxYaw - minYaw > 0.022 || maxPitch - minPitch > 0.022;
+  const blinked = maxEar - minEar > 0.02 || minEar < 0.22;
+  const headTurned = maxYaw - minYaw > 0.015 || maxPitch - minPitch > 0.015;
 
   if (blinked || headTurned) {
     let bestSample = frames[0];
@@ -328,8 +328,8 @@ export async function captureVerifiedFaceBurst(
   video: HTMLVideoElement,
   options?: { maxFrames?: number; intervalMs?: number; timeoutMs?: number }
 ): Promise<FaceBurstResult> {
-  const maxFrames = options?.maxFrames ?? 4;
-  const intervalMs = options?.intervalMs ?? 220;
+  const maxFrames = options?.maxFrames ?? 5;
+  const intervalMs = options?.intervalMs ?? 200;
   const timeoutMs = options?.timeoutMs ?? 4000;
 
   let frame1: DetectedFaceSample | null;
