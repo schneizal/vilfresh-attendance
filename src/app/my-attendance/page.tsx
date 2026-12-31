@@ -29,6 +29,20 @@ function fmtTime(iso?: string | null) {
   return formatIstTime(iso);
 }
 
+function fmtIstDateTime(iso: string) {
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return iso;
+  return new Intl.DateTimeFormat("en-IN", {
+    timeZone: "Asia/Kolkata",
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: true,
+  }).format(dt);
+}
+
 export default function MyAttendancePage() {
   const router = useRouter();
   const { loading, profile } = useAuth();
@@ -36,9 +50,13 @@ export default function MyAttendancePage() {
   const [lateRecord, setLateRecord] = useState<EmployeeLateRecord | null>(null);
   const [notifications, setNotifications] = useState<NotificationLog[]>([]);
   const [normalLogs, setNormalLogs] = useState<AttendanceLog[]>([]);
+  const [normalLimit, setNormalLimit] = useState(30);
+  const [hasMoreNormal, setHasMoreNormal] = useState(false);
   const [exceptionLogs, setExceptionLogs] = useState<ExceptionAttendanceLog[]>(
     []
   );
+  const [exceptionLimit, setExceptionLimit] = useState(30);
+  const [hasMoreExceptions, setHasMoreExceptions] = useState(false);
   const [leaves, setLeaves] = useState<AttendanceLeave[]>([]);
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
   const [fetching, setFetching] = useState(true);
@@ -82,13 +100,13 @@ export default function MyAttendancePage() {
           .select("*")
           .eq("employee_id", empId)
           .order("attendance_date", { ascending: false })
-          .limit(30),
+          .limit(normalLimit + 1),
         supabase
           .from("exception_attendance_logs")
           .select("*")
           .eq("employee_id", empId)
           .order("attendance_date", { ascending: false })
-          .limit(30),
+          .limit(exceptionLimit + 1),
       ]);
 
       const rec = records[0] ?? null;
@@ -103,12 +121,17 @@ export default function MyAttendancePage() {
       }
       setNotifications(alerts);
       setLeaves(myLeaves);
-      setNormalLogs((nRes.data ?? []) as AttendanceLog[]);
-      setExceptionLogs((eRes.data ?? []) as ExceptionAttendanceLog[]);
+      const rawNormal = (nRes.data ?? []) as AttendanceLog[];
+      setHasMoreNormal(rawNormal.length > normalLimit);
+      setNormalLogs(rawNormal.slice(0, normalLimit));
+
+      const rawExceptions = (eRes.data ?? []) as ExceptionAttendanceLog[];
+      setHasMoreExceptions(rawExceptions.length > exceptionLimit);
+      setExceptionLogs(rawExceptions.slice(0, exceptionLimit));
     } finally {
       setFetching(false);
     }
-  }, [profile]);
+  }, [exceptionLimit, normalLimit, profile]);
 
   useEffect(() => {
     if (loading) return;
@@ -149,8 +172,9 @@ export default function MyAttendancePage() {
 
       {!fetching && !employee && (
         <p className="rounded-xl border border-moss/25 bg-white px-4 py-3 text-xs text-ink-soft shadow-sm">
-          Your account is not linked to a staff profile yet. Please ask your
-          supervisor or hub admin to link {profile.email}.
+          {profile.role === "owner" || profile.role === "admin"
+            ? `Your account (${profile.email}) is not linked to an employee profile yet. Add yourself under Registration if you also want personal attendance tracking.`
+            : `Your account is not linked to a staff profile yet. Please ask your supervisor or hub admin to link ${profile.email}.`}
         </p>
       )}
 
@@ -259,7 +283,7 @@ export default function MyAttendancePage() {
                     {n.message}
                   </p>
                   <p className="text-xs text-ink-muted">
-                    {new Date(n.created_at).toLocaleString()}
+                    {fmtIstDateTime(n.created_at)}
                   </p>
                 </div>
                 {!n.is_read && (
@@ -328,6 +352,15 @@ export default function MyAttendancePage() {
             ))}
           </ul>
         )}
+        {!fetching && hasMoreNormal && (
+          <button
+            type="button"
+            onClick={() => setNormalLimit((prev) => prev + 30)}
+            className="vf-btn-ghost w-full text-xs"
+          >
+            Load more hub history
+          </button>
+        )}
       </div>
 
       {/* Remote Exceptions */}
@@ -377,6 +410,15 @@ export default function MyAttendancePage() {
               </li>
             ))}
           </ul>
+        )}
+        {!fetching && hasMoreExceptions && (
+          <button
+            type="button"
+            onClick={() => setExceptionLimit((prev) => prev + 30)}
+            className="vf-btn-ghost w-full text-xs"
+          >
+            Load more remote check-ins
+          </button>
         )}
       </div>
 

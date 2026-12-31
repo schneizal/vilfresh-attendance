@@ -196,10 +196,13 @@ export default function LoginPage() {
         return;
       }
 
+      const hadScan = Boolean(requestScan);
+      setRequestScan(null);
+      setRegStep(1);
       setInfo(
-        requestScan
-          ? "Verification link sent to your email. Confirm it, then sign in to attach your face scan on the Approval Pending screen."
-          : "Verification link sent to your email. Confirm it, then sign in to complete your approval request."
+        hadScan
+          ? `Verification link sent to ${email.trim()}. Open the link in your inbox, then sign in here — you'll be prompted to complete your face scan on the Approval Pending screen (scans cannot be attached before email verification).`
+          : `Verification link sent to ${email.trim()}. Confirm it in your inbox, then sign in to complete your approval request.`
       );
     } catch (err) {
       const msg =

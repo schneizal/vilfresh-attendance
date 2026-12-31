@@ -42,6 +42,10 @@ function isRunningStandalone(): boolean {
 function isPersistedInstalled(): boolean {
   if (typeof window === "undefined") return false;
   if (window.__vfAppInstalled) return true;
+  // On iOS Safari (no beforeinstallprompt), never trust localStorage permanently
+  // so an employee who uninstalled the home-screen app still sees Install.
+  const isIos = /iphone|ipad|ipod/i.test(window.navigator.userAgent);
+  if (isIos) return false;
   try {
     return window.localStorage.getItem(INSTALLED_STORAGE_KEY) === "1";
   } catch {

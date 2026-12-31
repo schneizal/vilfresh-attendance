@@ -66,6 +66,21 @@ export default function AccountsPage() {
   );
   const [promoteOwnerTarget, setPromoteOwnerTarget] =
     useState<UserProfile | null>(null);
+  const [demoteOwnerTarget, setDemoteOwnerTarget] =
+    useState<UserProfile | null>(null);
+  const [rejectTarget, setRejectTarget] = useState<UserProfile | null>(null);
+  const [deleteInviteTarget, setDeleteInviteTarget] =
+    useState<AccountInvite | null>(null);
+  const [approveRejectedTarget, setApproveRejectedTarget] =
+    useState<UserProfile | null>(null);
+  const [rejShiftStart, setRejShiftStart] = useState("06:00");
+  const [rejShiftEnd, setRejShiftEnd] = useState("14:00");
+  const [rejHub, setRejHub] = useState<string>(HUB_LOCATIONS[0]);
+  const [rejExempt, setRejExempt] = useState(false);
+  const [rejRole, setRejRole] = useState<"admin" | "employee">("employee");
+  const [approveRejectedError, setApproveRejectedError] = useState<
+    string | null
+  >(null);
   const [dialogBusy, setDialogBusy] = useState(false);
   const [feedback, setFeedback] = useState<{
     type: "ok" | "err";
@@ -74,8 +89,10 @@ export default function AccountsPage() {
 
   const isOwner = profile?.role === "owner";
 
-  const loadAll = useCallback(async () => {
-    setFetching(true);
+  const loadAll = useCallback(async (silent = false) => {
+    if (!silent) {
+      setFetching(true);
+    }
     try {
       const [p, i, settings] = await Promise.all([
         listProfiles(),
@@ -95,7 +112,9 @@ export default function AccountsPage() {
         text: err instanceof Error ? err.message : "Failed to load accounts.",
       });
     } finally {
-      setFetching(false);
+      if (!silent) {
+        setFetching(false);
+      }
     }
   }, [profile?.role]);
 
@@ -122,7 +141,7 @@ export default function AccountsPage() {
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "profiles" },
-        () => void loadAll()
+        () => void loadAll(true)
       )
       .subscribe();
 
@@ -325,6 +344,104 @@ export default function AccountsPage() {
         type: "err",
         text: err instanceof Error ? err.message : "Promotion failed.",
       });
+    } finally {
+      setDialogBusy(false);
+    }
+  };
+
+  const handleConfirmDemoteOwner = async () => {
+    if (!demoteOwnerTarget) return;
+    setDialogBusy(true);
+    setFeedback(null);
+    try {
+      await ownerSetUserRole(demoteOwnerTarget.id, "admin");
+      setFeedback({
+        type: "ok",
+        text: `${demoteOwnerTarget.full_name} is now an Admin.`,
+      });
+      setDemoteOwnerTarget(null);
+      await loadAll();
+    } catch (err) {
+      setFeedback({
+        type: "err",
+        text: err instanceof Error ? err.message : "Role update failed.",
+      });
+      setDemoteOwnerTarget(null);
+    } finally {
+      setDialogBusy(false);
+    }
+  };
+
+  const handleConfirmReject = async () => {
+    if (!rejectTarget) return;
+    setDialogBusy(true);
+    try {
+      await handleReview(rejectTarget, "reject");
+      setRejectTarget(null);
+    } finally {
+      setDialogBusy(false);
+    }
+  };
+
+  const handleConfirmDeleteInvite = async () => {
+    if (!deleteInviteTarget) return;
+    setDialogBusy(true);
+    setFeedback(null);
+    try {
+      await deleteAccountInvite(deleteInviteTarget.id);
+      setFeedback({
+        type: "ok",
+        text: `Revoked pending invite for ${deleteInviteTarget.email}.`,
+      });
+      setDeleteInviteTarget(null);
+      await loadAll();
+    } catch (err) {
+      setFeedback({
+        type: "err",
+        text: err instanceof Error ? err.message : "Failed to revoke invite.",
+      });
+      setDeleteInviteTarget(null);
+    } finally {
+      setDialogBusy(false);
+    }
+  };
+
+  const handleApproveRejectedSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!approveRejectedTarget) return;
+    if (!rejExempt && (!rejShiftStart.trim() || !rejShiftEnd.trim())) {
+      setApproveRejectedError(
+        "Please enter both Check-In and Check-Out timings (or select Flexible timing)."
+      );
+      return;
+    }
+    setDialogBusy(true);
+    setApproveRejectedError(null);
+    setFeedback(null);
+    try {
+      await staffReviewAccountRequest(
+        approveRejectedTarget.id,
+        "approve",
+        isOwner ? rejRole : "employee",
+        {
+          shift_start: rejShiftStart ? `${rejShiftStart}:00` : "06:00:00",
+          shift_end: rejShiftEnd ? `${rejShiftEnd}:00` : "14:00:00",
+          late_alert_exempt: rejExempt,
+          hub_location: rejHub,
+        }
+      );
+      setFeedback({
+        type: "ok",
+        text: `Approved ${approveRejectedTarget.full_name} as ${
+          isOwner ? rejRole : "employee"
+        }.`,
+      });
+      setApproveRejectedTarget(null);
+      await loadAll();
+    } catch (err) {
+      setApproveRejectedError(
+        err instanceof Error ? err.message : "Approval failed."
+      );
     } finally {
       setDialogBusy(false);
     }
@@ -552,7 +669,7 @@ export default function AccountsPage() {
                       <button
                         type="button"
                         disabled={busyRow}
-                        onClick={() => void handleReview(req, "reject")}
+                        onClick={() => setRejectTarget(req)}
                         className="vf-btn-ghost min-h-[36px] px-3 py-1.5 text-xs text-ink-soft hover:text-danger"
                       >
                         <X className="h-3.5 w-3.5" />
@@ -808,9 +925,22 @@ export default function AccountsPage() {
                       ) : user.approval_status === "rejected" ? (
                         <button
                           type="button"
-                          onClick={() =>
-                            void handleReview(user, "approve", "employee")
-                          }
+                          onClick={() => {
+                            setApproveRejectedTarget(user);
+                            setApproveRejectedError(null);
+                            setRejShiftStart("06:00");
+                            setRejShiftEnd("14:00");
+                            setRejExempt(false);
+                            setRejRole("employee");
+                            setRejHub(
+                              user.requested_hub &&
+                                HUB_LOCATIONS.includes(
+                                  user.requested_hub as (typeof HUB_LOCATIONS)[number]
+                                )
+                                ? user.requested_hub
+                                : HUB_LOCATIONS[0]
+                            );
+                          }}
                           className="font-semibold text-forest hover:underline"
                         >
                           Approve
@@ -832,9 +962,7 @@ export default function AccountsPage() {
                           {user.role === "owner" ? (
                             <button
                               type="button"
-                              onClick={() =>
-                                void handleRoleToggle(user, "admin")
-                              }
+                              onClick={() => setDemoteOwnerTarget(user)}
                               className="font-medium text-ink-soft hover:underline"
                             >
                               Make Admin
@@ -923,10 +1051,7 @@ export default function AccountsPage() {
                   </div>
                   <button
                     type="button"
-                    onClick={async () => {
-                      await deleteAccountInvite(inv.id);
-                      await loadAll();
-                    }}
+                    onClick={() => setDeleteInviteTarget(inv)}
                     className="p-1.5 text-ink-muted hover:text-danger"
                     title="Revoke invite"
                   >
@@ -1016,6 +1141,182 @@ export default function AccountsPage() {
         onConfirm={() => void handleConfirmReactivate()}
         onCancel={() => setReactivateTarget(null)}
       />
+
+      <ConfirmDialog
+        open={Boolean(demoteOwnerTarget)}
+        title="Demote Owner to Admin?"
+        description={
+          demoteOwnerTarget
+            ? `Remove Owner privileges from ${demoteOwnerTarget.full_name} (${demoteOwnerTarget.email}) and make them an Administrator?`
+            : ""
+        }
+        confirmLabel="Make Admin"
+        variant="danger"
+        busy={dialogBusy}
+        onConfirm={() => void handleConfirmDemoteOwner()}
+        onCancel={() => setDemoteOwnerTarget(null)}
+      />
+
+      <ConfirmDialog
+        open={Boolean(rejectTarget)}
+        title="Reject Account Request?"
+        description={
+          rejectTarget
+            ? `Decline ${rejectTarget.full_name} (${rejectTarget.email})? Their uploaded verification photo and face scan will be deleted.`
+            : ""
+        }
+        confirmLabel="Reject Request"
+        variant="danger"
+        busy={dialogBusy}
+        onConfirm={() => void handleConfirmReject()}
+        onCancel={() => setRejectTarget(null)}
+      />
+
+      <ConfirmDialog
+        open={Boolean(deleteInviteTarget)}
+        title="Revoke Pending Invite?"
+        description={
+          deleteInviteTarget
+            ? `Revoke the pre-authorized invite for ${deleteInviteTarget.full_name} (${deleteInviteTarget.email})?`
+            : ""
+        }
+        confirmLabel="Revoke Invite"
+        variant="danger"
+        busy={dialogBusy}
+        onConfirm={() => void handleConfirmDeleteInvite()}
+        onCancel={() => setDeleteInviteTarget(null)}
+      />
+
+      {/* Approve Previously Rejected Account Modal */}
+      {approveRejectedTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="approve-rejected-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-sm"
+          onClick={() => {
+            if (!dialogBusy) setApproveRejectedTarget(null);
+          }}
+        >
+          <form
+            onSubmit={handleApproveRejectedSubmit}
+            onClick={(e) => e.stopPropagation()}
+            className="animate-vf-in vf-card w-full max-w-md space-y-4 p-6"
+          >
+            <div>
+              <p className="vf-eyebrow">Restore &amp; Approve</p>
+              <h2
+                id="approve-rejected-title"
+                className="font-display mt-1 text-2xl font-medium text-ink"
+              >
+                Approve {approveRejectedTarget.full_name}
+              </h2>
+              <p className="text-xs text-ink-muted">
+                {approveRejectedTarget.email}
+              </p>
+            </div>
+
+            {approveRejectedError && (
+              <p
+                role="alert"
+                className="rounded-xl border border-danger/25 bg-red-50/80 px-3.5 py-2 text-xs font-medium text-danger"
+              >
+                {approveRejectedError}
+              </p>
+            )}
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-ink-soft">
+                  Hub Location
+                </label>
+                <select
+                  value={rejHub}
+                  onChange={(e) => setRejHub(e.target.value)}
+                  className="vf-input py-1.5 text-xs"
+                >
+                  {HUB_LOCATIONS.map((h) => (
+                    <option key={h} value={h}>
+                      {h}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {isOwner && (
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-ink-soft">
+                    Role
+                  </label>
+                  <select
+                    value={rejRole}
+                    onChange={(e) =>
+                      setRejRole(e.target.value as "admin" | "employee")
+                    }
+                    className="vf-input py-1.5 text-xs"
+                  >
+                    <option value="employee">Employee</option>
+                    <option value="admin">Administrator</option>
+                  </select>
+                </div>
+              )}
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-ink-soft">
+                  Check-In {!rejExempt && <span className="text-danger">*</span>}
+                </label>
+                <input
+                  type="time"
+                  required={!rejExempt}
+                  disabled={rejExempt}
+                  value={rejShiftStart}
+                  onChange={(e) => setRejShiftStart(e.target.value)}
+                  className="vf-input py-1.5 text-xs disabled:opacity-50"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-ink-soft">
+                  Check-Out {!rejExempt && <span className="text-danger">*</span>}
+                </label>
+                <input
+                  type="time"
+                  required={!rejExempt}
+                  disabled={rejExempt}
+                  value={rejShiftEnd}
+                  onChange={(e) => setRejShiftEnd(e.target.value)}
+                  className="vf-input py-1.5 text-xs disabled:opacity-50"
+                />
+              </div>
+            </div>
+
+            <label className="flex cursor-pointer items-center gap-2 text-xs text-ink-soft">
+              <input
+                type="checkbox"
+                checked={rejExempt}
+                onChange={(e) => setRejExempt(e.target.checked)}
+                className="h-3.5 w-3.5 rounded accent-forest"
+              />
+              <span>Flexible timing (exempt from late alerts)</span>
+            </label>
+
+            <div className="flex gap-2.5 pt-1">
+              <button
+                type="button"
+                disabled={dialogBusy}
+                onClick={() => setApproveRejectedTarget(null)}
+                className="vf-btn-ghost flex-1"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={dialogBusy}
+                className="vf-btn-primary flex-1"
+              >
+                {dialogBusy ? "Approving..." : "Approve Account"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* Verification Photo Lightbox */}
       {lightboxReq && (

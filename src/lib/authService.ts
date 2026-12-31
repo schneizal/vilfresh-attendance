@@ -439,28 +439,44 @@ export async function generateKioskPairingPin(
     data: { user },
   } = await supabase.auth.getUser();
 
-  const pin = generateSecureSixDigitPin();
   const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString(); // 10 min
+  const maxAttempts = 5;
+  let lastError: { message: string; code?: string } | null = null;
 
-  const { data, error } = await supabase
-    .from("kiosk_pairing_codes")
-    .insert({
-      code: pin,
-      hub_name: hubName.trim(),
-      exit_pin: exitPin.trim() || "1234",
-      created_by: user?.id ?? null,
-      expires_at: expiresAt,
-    })
-    .select("*")
-    .single();
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const pin = generateSecureSixDigitPin();
+    const { data, error } = await supabase
+      .from("kiosk_pairing_codes")
+      .insert({
+        code: pin,
+        hub_name: hubName.trim(),
+        exit_pin: exitPin.trim() || "1234",
+        created_by: user?.id ?? null,
+        expires_at: expiresAt,
+      })
+      .select("*")
+      .single();
 
-  if (error) throw new Error(error.message);
+    if (!error && data) {
+      await recordAuditEntry("generate_kiosk_pin", hubName.trim(), {
+        expires_at: expiresAt,
+      });
+      return data as KioskPairingCode;
+    }
 
-  await recordAuditEntry("generate_kiosk_pin", hubName.trim(), {
-    expires_at: expiresAt,
-  });
+    lastError = error;
+    const isUniqueCollision =
+      error?.code === "23505" ||
+      error?.message?.toLowerCase().includes("duplicate") ||
+      error?.message?.toLowerCase().includes("unique");
+    if (!isUniqueCollision) {
+      break;
+    }
+  }
 
-  return data as KioskPairingCode;
+  throw new Error(
+    lastError?.message || "Failed to generate unique kiosk pairing PIN."
+  );
 }
 
 export async function listKioskPairingCodes(): Promise<KioskPairingCode[]> {

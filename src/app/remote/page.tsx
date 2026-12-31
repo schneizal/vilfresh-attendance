@@ -185,6 +185,7 @@ export default function RemoteCheckInPage() {
       });
       setLocation(loc);
     } catch (err) {
+      stopCamera();
       setLocation(null);
       if (err instanceof LocationCaptureError) {
         setLocationError(err.message);
@@ -258,6 +259,7 @@ export default function RemoteCheckInPage() {
         setLocationError(null);
         setLocationProblem(null);
       } catch (locErr) {
+        stopCamera();
         setLocation(null);
         const msg =
           locErr instanceof Error
@@ -436,8 +438,19 @@ export default function RemoteCheckInPage() {
           role="alert"
           className="rounded-xl border border-danger/25 bg-red-50/70 px-4 py-2.5 text-xs font-medium text-danger"
         >
-          Your face is not set up for <strong>{profile.email}</strong> yet.
-          Please ask your supervisor or hub admin to add your face scan first.
+          {profile.role === "owner" || profile.role === "admin" ? (
+            <>
+              Your account (<strong>{profile.email}</strong>) is not linked to
+              an employee profile yet. Register yourself under{" "}
+              <strong>Registration</strong> to use Remote Check-In.
+            </>
+          ) : (
+            <>
+              Your face is not set up for <strong>{profile.email}</strong> yet.
+              Please ask your supervisor or hub admin to add your face scan
+              first.
+            </>
+          )}
         </p>
       )}
 
@@ -459,10 +472,13 @@ export default function RemoteCheckInPage() {
                   }`}
                 >
                   {location.accuracy <= 50
-                    ? "Location Accurate"
+                    ? `Accurate (±${location.accuracy}m)`
                     : location.accuracy <= 250
-                    ? "Location Ready"
-                    : "Weak Signal — step outside"}
+                    ? `Ready (±${location.accuracy}m)`
+                    : `Weak Signal (±${location.accuracy}m) — step outside`}
+                </span>
+                <span className="text-[10px] text-ink-muted">
+                  Live GPS re-checked on submit
                 </span>
               </div>
             ) : locationError ? (

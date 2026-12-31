@@ -131,8 +131,6 @@ export function PushNotificationButton() {
   if (!supported || !profile || kioskSession) return null;
 
   const isStaff = profile.role === "owner" || profile.role === "admin";
-  // Once an employee enables alerts, hide the toggle completely so it stays active
-  if (!isStaff && enabled) return null;
 
   const handleToggle = async () => {
     setBusy(true);
@@ -212,10 +210,10 @@ export function PushNotificationButton() {
             ? "Updating..."
             : permission === "denied"
             ? "Alerts Blocked"
+            : enabled
+            ? "Alerts On"
             : isStaff
-            ? enabled
-              ? "Alerts On"
-              : "Alerts"
+            ? "Alerts"
             : "Enable Alerts"}
         </span>
       </button>

@@ -113,6 +113,7 @@ create table if not exists public.attendance_leaves (
 create table if not exists public.app_settings (
   id smallint primary key default 1 check (id = 1),
   late_grace_minutes integer not null default 15 check (late_grace_minutes in (-1, 0, 5, 10, 15, 30)),
+  initial_owner_email text,
   updated_at timestamptz not null default now(),
   updated_by uuid references auth.users(id)
 );
@@ -350,6 +351,7 @@ as $$
 declare
   v_uid uuid := auth.uid();
   v_email text;
+  v_locked_email text;
   v_profile public.profiles;
 begin
   if v_uid is null then
@@ -361,6 +363,15 @@ begin
   end if;
 
   select email into v_email from auth.users where id = v_uid;
+
+  select nullif(trim(coalesce(initial_owner_email, '')), '')
+    into v_locked_email
+  from public.app_settings
+  where id = 1;
+
+  if v_locked_email is not null and lower(coalesce(v_email, '')) <> lower(v_locked_email) then
+    raise exception 'Owner setup is locked to the authorized Owner email.';
+  end if;
 
   insert into public.profiles (id, email, full_name, role, is_active)
   values (v_uid, lower(v_email), coalesce(nullif(trim(p_full_name), ''), split_part(v_email, '@', 1)), 'owner', true)
@@ -918,9 +929,6 @@ begin
 
   if not found then
     insert into public.kiosk_pairing_failures (attempted_at) values (now());
-    update public.kiosk_pairing_codes
-    set failed_attempts = failed_attempts + 1
-    where used_at is null and expires_at > now();
     raise exception 'Invalid, expired, or already-used Kiosk PIN.';
   end if;
 
@@ -1127,7 +1135,8 @@ begin
   select * into v_emp
   from public.employees
   where id = p_employee_id and is_active = true
-  limit 1;
+  limit 1
+  for update;
 
   if not found then
     raise exception 'Active employee not found.';
@@ -1154,7 +1163,7 @@ begin
         );
       end if;
 
-      update public.attendance_logs set check_out_at = v_ts where id = v_prev_open.id returning * into v_row;
+      update public.attendance_logs set check_out_at = v_ts where id = v_prev_open.id and check_out_at is null returning * into v_row;
 
       return jsonb_build_object(
         'action', 'check_out',
@@ -1177,7 +1186,11 @@ begin
       v_status := 'present';
       v_late_mins := 0;
     else
-      v_scheduled := ((v_date::text || ' ' || v_emp.shift_start::text)::timestamp at time zone 'Asia/Kolkata');
+      if v_emp.shift_start > v_emp.shift_end and (v_ts at time zone 'Asia/Kolkata')::time < v_emp.shift_end then
+        v_scheduled := (((v_date - 1)::text || ' ' || v_emp.shift_start::text)::timestamp at time zone 'Asia/Kolkata');
+      else
+        v_scheduled := ((v_date::text || ' ' || v_emp.shift_start::text)::timestamp at time zone 'Asia/Kolkata');
+      end if;
       v_diff_mins := floor(extract(epoch from (v_ts - v_scheduled)) / 60);
       if v_diff_mins > v_grace_mins then
         v_status := 'late';
@@ -1238,7 +1251,7 @@ begin
     );
   end if;
 
-  update public.attendance_logs set check_out_at = v_ts where id = v_existing.id returning * into v_row;
+  update public.attendance_logs set check_out_at = v_ts where id = v_existing.id and check_out_at is null returning * into v_row;
 
   return jsonb_build_object(
     'action', 'check_out',
@@ -1313,7 +1326,8 @@ begin
   select * into v_emp
   from public.employees
   where id = v_emp_id and is_active = true
-  limit 1;
+  limit 1
+  for update;
 
   if not found then
     raise exception 'Active employee profile not found.';
@@ -1340,7 +1354,7 @@ begin
 
       update public.exception_attendance_logs
       set check_out_at = v_ts
-      where id = v_prev_open.id
+      where id = v_prev_open.id and check_out_at is null
       returning * into v_row;
 
       return jsonb_build_object(
@@ -1364,7 +1378,11 @@ begin
       v_status := 'present';
       v_late_mins := 0;
     else
-      v_scheduled := ((v_date::text || ' ' || v_emp.shift_start::text)::timestamp at time zone 'Asia/Kolkata');
+      if v_emp.shift_start > v_emp.shift_end and (v_ts at time zone 'Asia/Kolkata')::time < v_emp.shift_end then
+        v_scheduled := (((v_date - 1)::text || ' ' || v_emp.shift_start::text)::timestamp at time zone 'Asia/Kolkata');
+      else
+        v_scheduled := ((v_date::text || ' ' || v_emp.shift_start::text)::timestamp at time zone 'Asia/Kolkata');
+      end if;
       v_diff_mins := floor(extract(epoch from (v_ts - v_scheduled)) / 60);
       if v_diff_mins > v_grace_mins then
         v_status := 'late';
@@ -1403,7 +1421,7 @@ begin
       'late_minutes', v_late_mins,
       'message', case
         when v_status = 'late' then 'Remote Check-In recorded (' || v_late_mins || ' min late — alert sent)'
-        else 'Remote Check-In recorded for ' || v_emp.full_name || '.'
+        else 'Remote Exception Check-In recorded for ' || v_emp.full_name || '.'
       end,
       'log_id', v_row.id
     );
@@ -1428,7 +1446,7 @@ begin
 
   update public.exception_attendance_logs
   set check_out_at = v_ts
-  where id = v_existing.id
+  where id = v_existing.id and check_out_at is null
   returning * into v_row;
 
   return jsonb_build_object(
@@ -1461,14 +1479,18 @@ begin
     raise exception 'Employee not found.';
   end if;
 
-  update public.employees
-  set is_active = false, face_descriptors = '[]'::jsonb
-  where id = p_employee_id;
-
   select * into v_profile
   from public.profiles
   where employee_id = p_employee_id or (v_emp.auth_user_id is not null and id = v_emp.auth_user_id)
   limit 1;
+
+  if found and v_profile.role = 'owner' and v_actor_role <> 'owner' then
+    raise exception 'Only an Owner can deactivate an Owner employee record.';
+  end if;
+
+  update public.employees
+  set is_active = false, face_descriptors = '[]'::jsonb
+  where id = p_employee_id;
 
   if found and v_profile.role <> 'owner' then
     if v_profile.role = 'employee' or v_actor_role = 'owner' then
@@ -1727,6 +1749,24 @@ $$;
 -- 7. Function Execute Grants
 -- ============================================================================
 
+revoke all on function public.has_owner_account() from public;
+grant execute on function public.has_owner_account() to anon, authenticated;
+
+revoke all on function public.get_my_role() from public, anon;
+grant execute on function public.get_my_role() to authenticated;
+
+revoke all on function public.get_my_employee_id() from public, anon;
+grant execute on function public.get_my_employee_id() to authenticated;
+
+revoke all on function public.pair_kiosk_with_pin(text) from public;
+grant execute on function public.pair_kiosk_with_pin(text) to anon, authenticated;
+
+revoke all on function public.verify_kiosk_token(text) from public;
+grant execute on function public.verify_kiosk_token(text) to anon, authenticated;
+
+revoke all on function public.verify_kiosk_exit_pin(text, text) from public;
+grant execute on function public.verify_kiosk_exit_pin(text, text) to anon, authenticated;
+
 revoke all on function public.bootstrap_owner_profile(text) from public, anon;
 grant execute on function public.bootstrap_owner_profile(text) to authenticated;
 
@@ -1811,7 +1851,7 @@ create policy "invites_update_admin" on public.account_invites for update to aut
   using ((public.get_my_role() = 'owner') or ((public.get_my_role() = 'admin') and (role = 'employee')))
   with check ((public.get_my_role() = 'owner') or ((public.get_my_role() = 'admin') and (role = 'employee')));
 create policy "invites_delete_admin" on public.account_invites for delete to authenticated
-  using (public.get_my_role() = any (array['owner','admin']));
+  using ((public.get_my_role() = 'owner') or ((public.get_my_role() = 'admin') and (role = 'employee')));
 
 -- employees
 create policy "employees_select_rbac" on public.employees for select to authenticated
@@ -1838,7 +1878,7 @@ create policy "exceptions_insert_rbac" on public.exception_attendance_logs for i
     and (longitude is not null)
     and (
       (public.get_my_role() = any (array['owner','admin']))
-      or ((employee_id = public.get_my_employee_id()) and (approval_status in ('approved', 'pending')))
+      or ((employee_id = public.get_my_employee_id()) and (approval_status = 'approved'))
     )
   );
 create policy "exceptions_update_rbac" on public.exception_attendance_logs for update to authenticated
@@ -1888,7 +1928,7 @@ create policy "kiosk_devices_admin" on public.kiosk_devices for all to authentic
 
 -- audit_logs
 create policy "audit_insert_staff" on public.audit_logs for insert to authenticated
-  with check (public.get_my_role() = any (array['owner','admin']));
+  with check ((public.get_my_role() = any (array['owner','admin'])) and (actor_id = auth.uid()));
 create policy "audit_select_owner" on public.audit_logs for select to authenticated
   using (public.get_my_role() = 'owner');
 

@@ -196,7 +196,10 @@ export async function dispatchPushAlert(payload: {
       sent?: number;
       error?: string;
     };
-    return data;
+    return {
+      ...data,
+      ok: res.ok && Boolean(data.ok),
+    };
   } catch (err) {
     return {
       ok: false,
@@ -205,17 +208,25 @@ export async function dispatchPushAlert(payload: {
   }
 }
 
-export async function sendTestPushToThisDevice(): Promise<string> {
+export async function sendTestPushToThisDevice(options?: {
+  url?: string;
+}): Promise<string> {
   const sub = await getActivePushSubscription();
   if (!sub) {
     throw new Error("Enable Alerts first using the bell button in the header.");
   }
 
+  const targetUrl =
+    options?.url ||
+    (typeof window !== "undefined" && window.location.pathname
+      ? window.location.pathname
+      : "/my-attendance");
+
   const res = await dispatchPushAlert({
     eventType: "test",
     title: "VilFresh Attendance",
-    body: "Push notifications are active! You will receive instant late & remote check-in alerts here.",
-    url: "/logbook",
+    body: "Push notifications are active! You will receive instant attendance alerts here.",
+    url: targetUrl,
     targetEndpoint: sub.endpoint,
   });
 
@@ -223,16 +234,8 @@ export async function sendTestPushToThisDevice(): Promise<string> {
     return "Test push notification sent to this device!";
   }
 
-  // Graceful direct ServiceWorker notification fallback if local browser blocks external push relay
-  if (Notification.permission === "granted") {
-    const reg = await navigator.serviceWorker.ready;
-    await reg.showNotification("VilFresh Attendance", {
-      body: "Local push notifications are active on this device.",
-      icon: "/icon-192.png",
-      tag: "vilfresh-test",
-    });
-    return "Test notification displayed on this device!";
-  }
-
-  throw new Error(res.error || "Could not deliver test push notification.");
+  throw new Error(
+    res.error ||
+      "Server Web Push delivery failed (0 notifications delivered). Try turning Alerts off and back on."
+  );
 }

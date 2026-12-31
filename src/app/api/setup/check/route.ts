@@ -48,10 +48,20 @@ export async function POST(request: Request) {
   try {
     const body = (await request.json()) as { email?: string };
     const candidate = (body.email || "").trim().toLowerCase();
-    if (!candidate) {
+    if (!candidate || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(candidate)) {
       return NextResponse.json(
-        { allowed: false, locked: true, error: "Email is required." },
+        { allowed: false, locked: true, error: "A valid email is required." },
         { status: 400 }
+      );
+    }
+    if (isRateLimited(`email:${candidate}`)) {
+      return NextResponse.json(
+        {
+          allowed: false,
+          locked: true,
+          error: "Too many verification attempts for this email. Please wait 15 minutes.",
+        },
+        { status: 429 }
       );
     }
     if (candidate !== lockedEmail) {

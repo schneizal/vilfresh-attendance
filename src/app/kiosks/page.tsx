@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import { Check, Copy, Trash2 } from "lucide-react";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { PageLoader } from "@/components/PageLoader";
 import { ListSkeleton } from "@/components/Skeleton";
@@ -12,6 +13,7 @@ import {
   listKioskPairingCodes,
   revokeKioskDevice,
 } from "@/lib/authService";
+import { getSupabaseClient } from "@/lib/supabase";
 import { HUB_LOCATIONS } from "@/types/attendance";
 import type { KioskDevice, KioskPairingCode } from "@/types/auth";
 
@@ -28,6 +30,8 @@ export default function KiosksManagementPage() {
   const [fetching, setFetching] = useState(true);
   const [revokeTarget, setRevokeTarget] = useState<KioskDevice | null>(null);
   const [revoking, setRevoking] = useState(false);
+  const [copiedCode, setCopiedCode] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const [error, setError] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
@@ -61,6 +65,41 @@ export default function KiosksManagementPage() {
     void loadData();
   }, [loadData, loading, profile, router]);
 
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 30000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const handleCopyPin = async (code: string) => {
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopiedCode(code);
+      window.setTimeout(() => {
+        setCopiedCode((prev) => (prev === code ? null : prev));
+      }, 2000);
+    } catch {
+      setError("Could not copy PIN to clipboard.");
+    }
+  };
+
+  const handleRevokePin = async (codeId: string) => {
+    setError(null);
+    try {
+      const supabase = getSupabaseClient();
+      if (!supabase) return;
+      const { error: delError } = await supabase
+        .from("kiosk_pairing_codes")
+        .delete()
+        .eq("id", codeId);
+      if (delError) throw new Error(delError.message);
+      if (latestPin?.id === codeId) setLatestPin(null);
+      await loadData();
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Failed to revoke pairing PIN."
+      );
+    }
+  };
   const handleGenerate = async (e: React.FormEvent) => {
     e.preventDefault();
     setGenerating(true);
@@ -86,6 +125,7 @@ export default function KiosksManagementPage() {
       setRevokeTarget(null);
       await loadData();
     } catch (err) {
+      setRevokeTarget(null);
       setError(
         err instanceof Error ? err.message : "Failed to revoke kiosk device."
       );
@@ -186,42 +226,99 @@ export default function KiosksManagementPage() {
               <p className="mt-1 font-mono text-4xl font-bold tracking-[0.28em] text-gold-light">
                 {latestPin.code}
               </p>
+              <button
+                type="button"
+                onClick={() => void handleCopyPin(latestPin.code)}
+                className="mt-3 inline-flex items-center gap-1.5 rounded-full border border-white/20 px-3 py-1 text-xs font-medium text-cream hover:bg-white/10"
+              >
+                {copiedCode === latestPin.code ? (
+                  <>
+                    <Check className="h-3.5 w-3.5 text-gold-light" />
+                    Copied
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3.5 w-3.5" />
+                    Copy PIN
+                  </>
+                )}
+              </button>
             </div>
           )}
         </form>
 
         <div className="vf-card space-y-3 p-6">
-          <h2 className="font-display text-xl font-medium text-ink">
-            Active PINs ({activeCodes.length})
-          </h2>
-          {activeCodes.length === 0 ? (
-            <p className="py-4 text-xs text-ink-muted">No active PINs.</p>
-          ) : (
-            <ul className="divide-y divide-line">
-              {activeCodes.map((c) => (
-                <li
-                  key={c.id}
-                  className="flex items-center justify-between py-3"
-                >
-                  <div>
-                    <p className="text-sm font-semibold text-ink">
-                      {c.hub_name}
-                    </p>
-                    <p className="text-xs text-ink-muted">
-                      Expires{" "}
-                      {new Date(c.expires_at).toLocaleTimeString([], {
-                        hour: "2-digit",
-                        minute: "2-digit",
-                      })}
-                    </p>
-                  </div>
-                  <span className="font-mono text-lg font-bold tracking-widest text-forest">
-                    {c.code}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          )}
+          {(() => {
+            const liveCodes = activeCodes.filter(
+              (c) => new Date(c.expires_at).getTime() > nowMs
+            );
+            return (
+              <>
+                <h2 className="font-display text-xl font-medium text-ink">
+                  Active PINs ({liveCodes.length})
+                </h2>
+                {liveCodes.length === 0 ? (
+                  <p className="py-4 text-xs text-ink-muted">No active PINs.</p>
+                ) : (
+                  <ul className="divide-y divide-line">
+                    {liveCodes.map((c) => {
+                      const minsLeft = Math.max(
+                        1,
+                        Math.ceil(
+                          (new Date(c.expires_at).getTime() - nowMs) / 60000
+                        )
+                      );
+                      return (
+                        <li
+                          key={c.id}
+                          className="flex items-center justify-between gap-2 py-3"
+                        >
+                          <div>
+                            <p className="text-sm font-semibold text-ink">
+                              {c.hub_name}
+                            </p>
+                            <p className="text-xs text-ink-muted">
+                              Expires in {minsLeft}m (
+                              {new Date(c.expires_at).toLocaleTimeString([], {
+                                hour: "2-digit",
+                                minute: "2-digit",
+                              })}
+                              )
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono text-lg font-bold tracking-widest text-forest">
+                              {c.code}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => void handleCopyPin(c.code)}
+                              className="p-1.5 text-ink-muted hover:text-forest"
+                              title="Copy PIN"
+                            >
+                              {copiedCode === c.code ? (
+                                <Check className="h-3.5 w-3.5 text-forest" />
+                              ) : (
+                                <Copy className="h-3.5 w-3.5" />
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleRevokePin(c.id)}
+                              className="p-1.5 text-ink-muted hover:text-danger"
+                              title="Revoke PIN"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </>
+            );
+          })()}
         </div>
       </div>
 

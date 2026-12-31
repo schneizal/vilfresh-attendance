@@ -89,8 +89,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
 
       const supabase = getSupabaseClient();
-      const [ownerExists, verifiedKiosk, sessionResult] = await Promise.all([
-        checkHasOwnerAccount(),
+      const [ownerCheckRes, verifiedKiosk, sessionResult] = await Promise.all([
+        checkHasOwnerAccount().then(
+          (ok) => ({ ok: true as const, value: ok }),
+          (err: unknown) => ({ ok: false as const, error: err })
+        ),
         verifyStoredKioskSession(),
         incomingSession !== undefined
           ? Promise.resolve({ data: { session: incomingSession } })
@@ -101,7 +104,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
       if (reqId !== reqIdRef.current) return;
 
-      setHasOwner(ownerExists);
+      if (ownerCheckRes.ok) {
+        setHasOwner(ownerCheckRes.value);
+      } else {
+        setAuthError(
+          ownerCheckRes.error instanceof Error
+            ? ownerCheckRes.error.message
+            : "Could not verify workspace setup. Check your connection."
+        );
+      }
       setKioskSessionState(verifiedKiosk);
 
       const user = sessionResult.data.session?.user ?? null;
@@ -139,7 +150,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       let currentProfile = await fetchCurrentProfile(user.id);
       if (reqId !== reqIdRef.current) return;
 
-      if (!currentProfile && ownerExists) {
+      if (!currentProfile && ownerCheckRes.ok && ownerCheckRes.value) {
         try {
           currentProfile = await claimInvitedProfile();
         } catch (err) {

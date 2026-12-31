@@ -75,12 +75,18 @@ export async function POST(request: Request) {
     const fullName = (body.full_name || "").trim();
     const email = (body.email || "").trim().toLowerCase();
     const password = (body.password || "").trim();
-    const role: "owner" | "admin" | "employee" =
-      body.role === "owner"
-        ? "owner"
-        : body.role === "admin"
-        ? "admin"
-        : "employee";
+    if (
+      body.role !== undefined &&
+      body.role !== "owner" &&
+      body.role !== "admin" &&
+      body.role !== "employee"
+    ) {
+      return NextResponse.json(
+        { ok: false, error: "Role must be owner, admin, or employee." },
+        { status: 400 }
+      );
+    }
+    const role: "owner" | "admin" | "employee" = body.role ?? "employee";
 
     if (!fullName || !email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       return NextResponse.json(
@@ -115,6 +121,13 @@ export async function POST(request: Request) {
       .maybeSingle();
 
     const employeeId = (matchingEmp as { id?: string } | null)?.id ?? null;
+
+    // Check if an invite already exists so we can roll back new invites if Auth sign-up fails
+    const { data: existingInvite } = await callerClient
+      .from("account_invites")
+      .select("id")
+      .ilike("email", email)
+      .maybeSingle();
 
     // 1. Pre-authorize via account_invites (RLS enforces owner/admin rule)
     const { error: inviteError } = await callerClient
@@ -158,6 +171,9 @@ export async function POST(request: Request) {
       if (signUpError) {
         const lower = signUpError.message.toLowerCase();
         if (!lower.includes("already registered")) {
+          if (!existingInvite) {
+            await callerClient.from("account_invites").delete().eq("email", email);
+          }
           return NextResponse.json(
             { ok: false, error: signUpError.message },
             { status: 400 }
@@ -173,7 +189,15 @@ export async function POST(request: Request) {
             },
           },
         });
-        await newUserClient.rpc("claim_invited_profile");
+        const { error: claimError } = await newUserClient.rpc(
+          "claim_invited_profile"
+        );
+        if (claimError) {
+          return NextResponse.json(
+            { ok: false, error: claimError.message },
+            { status: 400 }
+          );
+        }
         mode = "created_active";
         message = `Account created and activated for ${fullName} (${email}) as ${role}.`;
       } else {

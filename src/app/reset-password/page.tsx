@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { PageLoader } from "@/components/PageLoader";
 import { VilfreshBrandMark } from "@/components/VilfreshBrandMark";
-import { updateUserPassword } from "@/lib/authService";
+import { signOutAuth, updateUserPassword } from "@/lib/authService";
 import { getSupabaseClient } from "@/lib/supabase";
 
 export default function ResetPasswordPage() {
@@ -26,26 +26,36 @@ export default function ResetPasswordPage() {
     }
 
     let active = true;
+    const urlParams =
+      typeof window !== "undefined"
+        ? new URLSearchParams(window.location.search)
+        : null;
+    const hasRecoveryHint =
+      typeof window !== "undefined" &&
+      (window.location.hash.includes("type=recovery") ||
+        urlParams?.get("type") === "recovery" ||
+        Boolean(urlParams?.get("code")));
+
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((event, session) => {
+    } = supabase.auth.onAuthStateChange((event) => {
       if (!active) return;
-      if (event === "PASSWORD_RECOVERY" || Boolean(session)) {
+      if (event === "PASSWORD_RECOVERY") {
         setHasRecoverySession(true);
         setCheckingSession(false);
       }
     });
 
-    void supabase.auth.getSession().then(({ data }) => {
+    // Only keep loading while Supabase exchanges a recovery link; never treat an
+    // unrelated active session on a shared device as a password-recovery session.
+    const fallbackTimer = window.setTimeout(() => {
       if (!active) return;
-      if (data.session) {
-        setHasRecoverySession(true);
-      }
       setCheckingSession(false);
-    });
+    }, hasRecoveryHint ? 2500 : 300);
 
     return () => {
       active = false;
+      window.clearTimeout(fallbackTimer);
       subscription.unsubscribe();
     };
   }, []);
@@ -66,6 +76,11 @@ export default function ResetPasswordPage() {
     setBusy(true);
     try {
       await updateUserPassword(password);
+      try {
+        await signOutAuth();
+      } catch {
+        // Non-fatal: still redirect to login
+      }
       setDone(true);
       window.setTimeout(() => router.replace("/login"), 1600);
     } catch (err) {

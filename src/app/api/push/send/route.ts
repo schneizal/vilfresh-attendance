@@ -183,6 +183,19 @@ export async function POST(request: Request) {
       });
     }
 
+    if (targets.length > 0 && sent === 0 && failed > 0) {
+      return NextResponse.json(
+        {
+          ok: false,
+          matchedDevices: targets.length,
+          sent,
+          failed,
+          error: "All push notification deliveries failed.",
+        },
+        { status: 502 }
+      );
+    }
+
     return NextResponse.json({
       ok: true,
       matchedDevices: targets.length,

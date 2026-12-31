@@ -27,11 +27,14 @@ export function Navbar() {
   const [showExitModal, setShowExitModal] = useState(false);
   const [exitPinInput, setExitPinInput] = useState("");
   const [exitError, setExitError] = useState<string | null>(null);
+  const [unlocking, setUnlocking] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
 
   const handleUnlockKiosk = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!kioskSession) return;
+    if (!kioskSession || unlocking) return;
     setExitError(null);
+    setUnlocking(true);
     try {
       const ok = await unlockKioskWithExitPin(
         kioskSession.device_token,
@@ -47,6 +50,8 @@ export function Navbar() {
       router.replace("/login");
     } catch (err) {
       setExitError(err instanceof Error ? err.message : "Unlock failed.");
+    } finally {
+      setUnlocking(false);
     }
   };
 
@@ -85,7 +90,12 @@ export function Navbar() {
             aria-modal="true"
             aria-labelledby="kiosk-unlock-title"
             className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
-            onClick={() => setShowExitModal(false)}
+            onClick={() => {
+              if (unlocking) return;
+              setShowExitModal(false);
+              setExitPinInput("");
+              setExitError(null);
+            }}
           >
             <form
               onSubmit={handleUnlockKiosk}
@@ -127,13 +137,22 @@ export function Navbar() {
               <div className="flex gap-2">
                 <button
                   type="button"
-                  onClick={() => setShowExitModal(false)}
+                  disabled={unlocking}
+                  onClick={() => {
+                    setShowExitModal(false);
+                    setExitPinInput("");
+                    setExitError(null);
+                  }}
                   className="vf-btn-ghost flex-1"
                 >
                   Cancel
                 </button>
-                <button type="submit" className="vf-btn-primary flex-1">
-                  Unlock
+                <button
+                  type="submit"
+                  disabled={unlocking}
+                  className="vf-btn-primary flex-1"
+                >
+                  {unlocking ? "Unlocking..." : "Unlock"}
                 </button>
               </div>
             </form>
@@ -209,16 +228,25 @@ export function Navbar() {
                 </span>
                 <button
                   type="button"
+                  disabled={signingOut}
                   onClick={async () => {
-                    await signOut();
-                    router.replace("/login");
+                    if (signingOut) return;
+                    setSigningOut(true);
+                    try {
+                      await signOut();
+                      router.replace("/login");
+                    } finally {
+                      setSigningOut(false);
+                    }
                   }}
-                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full border border-line bg-white px-3 py-1.5 text-xs font-medium text-ink-soft transition hover:bg-cream-d hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-moss/30"
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full border border-line bg-white px-3 py-1.5 text-xs font-medium text-ink-soft transition hover:bg-cream-d hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-moss/30 disabled:opacity-50"
                   title={`Sign out (${profile.email})`}
                   aria-label="Sign out"
                 >
                   <LogOut className="h-3.5 w-3.5" />
-                  <span className="hidden lg:inline">Sign Out</span>
+                  <span className="hidden lg:inline">
+                    {signingOut ? "Signing out..." : "Sign Out"}
+                  </span>
                 </button>
               </>
             )}

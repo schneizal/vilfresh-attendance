@@ -137,10 +137,12 @@ export default function FirstVisitOwnerSetupPage() {
   };
 
   const handleGoogleOwnerSetup = async () => {
+    setSubmitting(true);
     setError(null);
     try {
       await signInWithGoogleOAuth("/setup");
     } catch (err) {
+      setSubmitting(false);
       setError(
         err instanceof Error
           ? err.message
@@ -185,8 +187,9 @@ export default function FirstVisitOwnerSetupPage() {
 
         <button
           type="button"
+          disabled={submitting}
           onClick={() => void handleGoogleOwnerSetup()}
-          className="vf-btn-ghost min-h-[44px] w-full text-sm font-semibold"
+          className="vf-btn-ghost min-h-[44px] w-full text-sm font-semibold disabled:opacity-50"
         >
           Continue with Google
         </button>

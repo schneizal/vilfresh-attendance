@@ -12,6 +12,7 @@ import {
   RefreshCw,
   Trash2,
 } from "lucide-react";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { EmployeeProfileDrawer } from "@/components/EmployeeProfileDrawer";
 import { PageLoader } from "@/components/PageLoader";
 import { TableSkeleton } from "@/components/Skeleton";
@@ -85,7 +86,6 @@ export default function LogbookPage() {
   const [selectedDate, setSelectedDate] = useState(() => getIstDateString());
   const [search, setSearch] = useState("");
   const [hubFilter, setHubFilter] = useState("ALL");
-  const [deptFilter, setDeptFilter] = useState("ALL");
 
   const [logs, setLogs] = useState<AttendanceLog[]>([]);
   const [exceptionLogs, setExceptionLogs] = useState<ExceptionAttendanceLog[]>(
@@ -114,6 +114,7 @@ export default function LogbookPage() {
     "auto"
   );
   const [manualNotes, setManualNotes] = useState("");
+  const [manualError, setManualError] = useState<string | null>(null);
   const [savingManual, setSavingManual] = useState(false);
 
   // Leave & Holiday inline controls
@@ -123,6 +124,9 @@ export default function LogbookPage() {
   const [leaveType, setLeaveType] = useState<LeaveType>("paid_leave");
   const [leaveNote, setLeaveNote] = useState("");
   const [savingLeave, setSavingLeave] = useState(false);
+  const [deleteLeaveTarget, setDeleteLeaveTarget] =
+    useState<AttendanceLeave | null>(null);
+  const [deletingLeave, setDeletingLeave] = useState(false);
 
   // Monthly / Date-range payroll export
   const [showPayroll, setShowPayroll] = useState(false);
@@ -134,8 +138,10 @@ export default function LogbookPage() {
     "summary" | "detailed" | null
   >(null);
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
+  const loadData = useCallback(async (silent = false) => {
+    if (!silent) {
+      setLoading(true);
+    }
     setError(null);
     try {
       const [
@@ -163,7 +169,9 @@ export default function LogbookPage() {
           : "Failed to load attendance logbook."
       );
     } finally {
-      setLoading(false);
+      if (!silent) {
+        setLoading(false);
+      }
     }
   }, [selectedDate]);
 
@@ -193,7 +201,7 @@ export default function LogbookPage() {
         window.clearTimeout(realtimeTimerRef.current);
       }
       realtimeTimerRef.current = window.setTimeout(() => {
-        void loadData();
+        void loadData(true);
       }, 600);
     };
 
@@ -237,14 +245,6 @@ export default function LogbookPage() {
     return Array.from(set);
   }, [lateRecords]);
 
-  const deptOptions = useMemo(() => {
-    const set = new Set<string>();
-    for (const r of lateRecords) {
-      if (r.employee.department) set.add(r.employee.department);
-    }
-    return Array.from(set).sort();
-  }, [lateRecords]);
-
   const companyHoliday = useMemo(
     () => leaves.find((l) => l.scope === "company") ?? null,
     [leaves]
@@ -253,9 +253,8 @@ export default function LogbookPage() {
   const scopedEmployees = useMemo(() => {
     return lateRecords
       .map((r) => r.employee)
-      .filter((emp) => hubFilter === "ALL" || emp.hub_location === hubFilter)
-      .filter((emp) => deptFilter === "ALL" || emp.department === deptFilter);
-  }, [deptFilter, hubFilter, lateRecords]);
+      .filter((emp) => hubFilter === "ALL" || emp.hub_location === hubFilter);
+  }, [hubFilter, lateRecords]);
 
   const scopedEmpIds = useMemo(
     () => new Set(scopedEmployees.map((e) => e.id)),
@@ -299,9 +298,7 @@ export default function LogbookPage() {
     const q = search.trim().toLowerCase();
     return logs
       .filter((log) =>
-        hubFilter === "ALL" && deptFilter === "ALL"
-          ? true
-          : scopedEmpIds.has(log.employee_id)
+        hubFilter === "ALL" ? true : scopedEmpIds.has(log.employee_id)
       )
       .filter((log) => {
         if (!q) return true;
@@ -310,15 +307,13 @@ export default function LogbookPage() {
         const loc = (log.location_label ?? log.hub_location ?? "").toLowerCase();
         return name.includes(q) || code.includes(q) || loc.includes(q);
       });
-  }, [deptFilter, hubFilter, logs, scopedEmpIds, search]);
+  }, [hubFilter, logs, scopedEmpIds, search]);
 
   const filteredExceptionLogs = useMemo(() => {
     const q = search.trim().toLowerCase();
     return exceptionLogs
       .filter((log) =>
-        hubFilter === "ALL" && deptFilter === "ALL"
-          ? true
-          : scopedEmpIds.has(log.employee_id)
+        hubFilter === "ALL" ? true : scopedEmpIds.has(log.employee_id)
       )
       .filter((log) => {
         if (!q) return true;
@@ -333,7 +328,7 @@ export default function LogbookPage() {
           loc.includes(q)
         );
       });
-  }, [deptFilter, exceptionLogs, hubFilter, scopedEmpIds, search]);
+  }, [exceptionLogs, hubFilter, scopedEmpIds, search]);
 
   const filteredLateRecords = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -377,24 +372,18 @@ export default function LogbookPage() {
 
   const stats = useMemo(() => {
     const scopedHubLogs = logs.filter((l) =>
-      hubFilter === "ALL" && deptFilter === "ALL"
-        ? true
-        : scopedEmpIds.has(l.employee_id)
+      hubFilter === "ALL" ? true : scopedEmpIds.has(l.employee_id)
     );
     const scopedExceptions = exceptionLogs.filter(
       (l) =>
         l.approval_status !== "rejected" &&
-        (hubFilter === "ALL" && deptFilter === "ALL"
-          ? true
-          : scopedEmpIds.has(l.employee_id))
+        (hubFilter === "ALL" ? true : scopedEmpIds.has(l.employee_id))
     );
     const onLeaveCount = leaves.filter(
       (l) =>
         l.scope === "employee" &&
         l.employee_id &&
-        (hubFilter === "ALL" && deptFilter === "ALL"
-          ? true
-          : scopedEmpIds.has(l.employee_id))
+        (hubFilter === "ALL" ? true : scopedEmpIds.has(l.employee_id))
     ).length;
 
     const hubPresent = scopedHubLogs.length;
@@ -418,7 +407,6 @@ export default function LogbookPage() {
     };
   }, [
     absentEmployees.length,
-    deptFilter,
     exceptionLogs,
     hubFilter,
     leaves,
@@ -458,6 +446,7 @@ export default function LogbookPage() {
     setManualNextDay(false);
     setManualStatus("auto");
     setManualNotes("");
+    setManualError(null);
     setError(null);
     setInfoMsg(null);
     setManualOpen(true);
@@ -478,6 +467,7 @@ export default function LogbookPage() {
     setManualNextDay(Boolean(log.check_out_at && checkOutDate > checkInDate));
     setManualStatus(log.status);
     setManualNotes(log.notes ?? "");
+    setManualError(null);
     setError(null);
     setInfoMsg(null);
     setManualOpen(true);
@@ -487,10 +477,11 @@ export default function LogbookPage() {
     e.preventDefault();
     const emp = lateRecords.find((r) => r.employee.id === manualEmpId)?.employee;
     if (!emp) {
-      setError("Select an employee first.");
+      setManualError("Select an employee first.");
       return;
     }
     setSavingManual(true);
+    setManualError(null);
     setError(null);
     setInfoMsg(null);
     try {
@@ -512,7 +503,7 @@ export default function LogbookPage() {
       );
       await loadData();
     } catch (err) {
-      setError(
+      setManualError(
         err instanceof Error ? err.message : "Failed to save attendance entry."
       );
     } finally {
@@ -564,27 +555,40 @@ export default function LogbookPage() {
     }
   };
 
-  const handleDeleteLeave = async (item: AttendanceLeave) => {
+  const handleConfirmDeleteLeave = async () => {
+    if (!deleteLeaveTarget) return;
+    setDeletingLeave(true);
+    setError(null);
     try {
       const label =
-        item.scope === "company"
-          ? `Holiday · ${item.leave_date}`
-          : `${item.employee?.full_name ?? "Employee"} · ${item.leave_date}`;
-      await deleteLeaveOrHoliday(item.id, label);
+        deleteLeaveTarget.scope === "company"
+          ? `Holiday · ${deleteLeaveTarget.leave_date}`
+          : `${deleteLeaveTarget.employee?.full_name ?? "Employee"} · ${
+              deleteLeaveTarget.leave_date
+            }`;
+      await deleteLeaveOrHoliday(deleteLeaveTarget.id, label);
+      setDeleteLeaveTarget(null);
       await loadData();
     } catch (err) {
+      setDeleteLeaveTarget(null);
       setError(err instanceof Error ? err.message : "Failed to remove entry.");
+    } finally {
+      setDeletingLeave(false);
     }
   };
 
   const handlePayrollExport = async (mode: "summary" | "detailed") => {
     setExportingPayroll(mode);
     setError(null);
+    setInfoMsg(null);
     try {
-      const { summary, detailed } = await buildPayrollExportData(
+      const { summary, detailed, warning } = await buildPayrollExportData(
         payrollFrom,
         payrollTo
       );
+      if (warning) {
+        setInfoMsg(warning);
+      }
 
       if (mode === "summary") {
         const headers = [
@@ -1119,19 +1123,6 @@ export default function LogbookPage() {
                 </option>
               ))}
             </select>
-            <select
-              aria-label="Filter by department"
-              value={deptFilter}
-              onChange={(e) => setDeptFilter(e.target.value)}
-              className="vf-input w-auto py-1.5 text-xs"
-            >
-              <option value="ALL">All Departments</option>
-              {deptOptions.map((d) => (
-                <option key={d} value={d}>
-                  {d}
-                </option>
-              ))}
-            </select>
             {(activeTab === "normal" ||
               activeTab === "absent" ||
               activeTab === "exceptions") && (
@@ -1331,7 +1322,7 @@ export default function LogbookPage() {
                     </span>
                     <button
                       type="button"
-                      onClick={() => void handleDeleteLeave(companyHoliday)}
+                      onClick={() => setDeleteLeaveTarget(companyHoliday)}
                       className="font-semibold text-danger hover:underline"
                     >
                       Remove Holiday
@@ -1378,7 +1369,7 @@ export default function LogbookPage() {
                 <thead className="border-b border-line text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
                   <tr>
                     <th className="py-2.5 pr-4">Employee</th>
-                    <th className="py-2.5 pr-4">Department / Hub</th>
+                    <th className="py-2.5 pr-4">Hub</th>
                     <th className="py-2.5 pr-4">Shift</th>
                     <th className="py-2.5 pr-4">Contact</th>
                     <th className="py-2.5 text-right">Leave</th>
@@ -1426,8 +1417,7 @@ export default function LogbookPage() {
                           </div>
                         </td>
                         <td className="py-3 pr-4 text-xs text-ink-soft">
-                          <p>{emp.department}</p>
-                          <p className="text-ink-muted">{emp.hub_location}</p>
+                          {emp.hub_location}
                         </td>
                         <td className="py-3 pr-4 text-xs text-ink-soft">
                           {emp.shift_start.slice(0, 5)} –{" "}
@@ -1528,7 +1518,7 @@ export default function LogbookPage() {
                         </div>
                         <button
                           type="button"
-                          onClick={() => void handleDeleteLeave(item)}
+                          onClick={() => setDeleteLeaveTarget(item)}
                           className="p-1.5 text-ink-muted hover:text-danger"
                           aria-label="Remove leave entry"
                         >
@@ -1742,8 +1732,16 @@ export default function LogbookPage() {
                     <button
                       type="button"
                       onClick={async () => {
-                        await markAllNotificationsRead();
-                        await loadData();
+                        try {
+                          await markAllNotificationsRead();
+                          await loadData(true);
+                        } catch (err) {
+                          setError(
+                            err instanceof Error
+                              ? err.message
+                              : "Could not mark notifications read."
+                          );
+                        }
                       }}
                       className="text-xs font-medium text-ink-muted hover:text-ink"
                     >
@@ -1793,8 +1791,16 @@ export default function LogbookPage() {
                         <button
                           type="button"
                           onClick={async () => {
-                            await markNotificationRead(n.id);
-                            await loadData();
+                            try {
+                              await markNotificationRead(n.id);
+                              await loadData(true);
+                            } catch (err) {
+                              setError(
+                                err instanceof Error
+                                  ? err.message
+                                  : "Could not mark notification read."
+                              );
+                            }
                           }}
                           className="text-xs font-semibold text-moss hover:underline"
                         >
@@ -1835,6 +1841,15 @@ export default function LogbookPage() {
                 {manualLogId ? "Edit Attendance" : "Manual Entry"}
               </h2>
             </div>
+
+            {manualError && (
+              <p
+                role="alert"
+                className="rounded-xl border border-danger/25 bg-red-50/80 px-3.5 py-2 text-xs font-medium text-danger"
+              >
+                {manualError}
+              </p>
+            )}
 
             <div className="space-y-3">
               <div>
@@ -1985,6 +2000,32 @@ export default function LogbookPage() {
         </div>
       )}
 
+      <ConfirmDialog
+        open={Boolean(deleteLeaveTarget)}
+        title={
+          deleteLeaveTarget?.scope === "company"
+            ? "Remove Company Holiday?"
+            : "Remove Leave Entry?"
+        }
+        description={
+          deleteLeaveTarget
+            ? deleteLeaveTarget.scope === "company"
+              ? `Remove the company holiday on ${deleteLeaveTarget.leave_date}? Scheduled employees without logs will be marked absent.`
+              : `Remove the ${deleteLeaveTarget.leave_type.replace(
+                  "_",
+                  " "
+                )} entry for ${
+                  deleteLeaveTarget.employee?.full_name ?? "this employee"
+                } on ${deleteLeaveTarget.leave_date}?`
+            : ""
+        }
+        confirmLabel="Remove"
+        variant="danger"
+        busy={deletingLeave}
+        onConfirm={() => void handleConfirmDeleteLeave()}
+        onCancel={() => setDeleteLeaveTarget(null)}
+      />
+
       {/* Slide-Over Employee Profile & 30-Day History Drawer */}
       {(() => {
         const rec = profileDrawerEmpId
@@ -2024,5 +2065,5 @@ function downloadCsv(
   link.href = url;
   link.download = filename;
   link.click();
-  URL.revokeObjectURL(url);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }

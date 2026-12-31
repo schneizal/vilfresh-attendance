@@ -3,6 +3,7 @@ import type { GeoLocationData } from "@/lib/locationService";
 import { dispatchPushAlert } from "@/lib/pushService";
 import { getSupabaseClient, isSupabaseConfigured } from "@/lib/supabase";
 import {
+  addDaysToIsoDate,
   computeWorkedHours,
   formatIstTime,
   getIstDateString,
@@ -35,6 +36,44 @@ const LOCAL_SEEDED_KEY = "vilfresh_demo_seeded_v1";
 const KIOSK_CACHE_EMPLOYEES_KEY = "vilfresh_kiosk_cached_employees_v1";
 const KIOSK_OFFLINE_QUEUE_KEY = "vilfresh_kiosk_offline_queue_v1";
 const KIOSK_OFFLINE_FAILED_KEY = "vilfresh_kiosk_offline_failed_v1";
+const KIOSK_RECENT_PUNCHES_KEY = "vilfresh_kiosk_recent_punches_v1";
+
+interface KioskRecentPunchState {
+  employee_id: string;
+  date: string;
+  state: "checked_in" | "completed";
+  at: string;
+}
+
+function getRecentKioskPunchMap(): Record<string, KioskRecentPunchState> {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = window.localStorage.getItem(KIOSK_RECENT_PUNCHES_KEY);
+    return raw ? (JSON.parse(raw) as Record<string, KioskRecentPunchState>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function setRecentKioskPunchState(
+  employeeId: string,
+  date: string,
+  state: "checked_in" | "completed",
+  at: string
+): void {
+  if (typeof window === "undefined") return;
+  try {
+    const map = getRecentKioskPunchMap();
+    const yesterday = addDaysToIsoDate(date, -1);
+    for (const [k, v] of Object.entries(map)) {
+      if (v.date < yesterday) delete map[k];
+    }
+    map[employeeId] = { employee_id: employeeId, date, state, at };
+    window.localStorage.setItem(KIOSK_RECENT_PUNCHES_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 export interface OfflineKioskCheckIn {
   id: string;
@@ -132,8 +171,55 @@ export async function recordKioskAttendanceViaRpc(
   }
 
   const timestamp = recordedAt || new Date().toISOString();
+  const punchDateIst = getIstDateString(new Date(timestamp));
 
   const queueOffline = (): AttendanceActionResult => {
+    const queue = getOfflineQueue();
+    const itemTs = new Date(timestamp).getTime();
+    const recentQueued = queue.some(
+      (q) =>
+        q.employee_id === employee.id &&
+        Math.abs(itemTs - new Date(q.recorded_at).getTime()) < 5 * 60 * 1000
+    );
+    if (recentQueued) {
+      return {
+        action: "cooldown",
+        message: `${employee.full_name} already scanned offline recently.`,
+      };
+    }
+
+    const recentOnline = getRecentKioskPunchMap()[employee.id];
+    const yesterdayIst = addDaysToIsoDate(punchDateIst, -1);
+    const hasOnlineOpenCheckIn =
+      recentOnline?.state === "checked_in" &&
+      (recentOnline.date === punchDateIst ||
+        (recentOnline.date === yesterdayIst &&
+          itemTs - new Date(recentOnline.at).getTime() <= 18 * 3600 * 1000));
+    const hasOnlineCompleted =
+      recentOnline?.state === "completed" && recentOnline.date === punchDateIst;
+
+    const queuedSameShiftCount = queue.filter((q) => {
+      const qDate = getIstDateString(new Date(q.recorded_at));
+      return (
+        q.employee_id === employee.id &&
+        (qDate === punchDateIst ||
+          (qDate === yesterdayIst &&
+            itemTs - new Date(q.recorded_at).getTime() <= 18 * 3600 * 1000))
+      );
+    }).length;
+
+    const totalPunches =
+      (hasOnlineCompleted ? 2 : hasOnlineOpenCheckIn ? 1 : 0) +
+      queuedSameShiftCount;
+
+    if (totalPunches >= 2) {
+      return {
+        action: "already_completed",
+        message: `${employee.full_name} already has Check-In & Check-Out recorded/queued for this shift.`,
+      };
+    }
+
+    const isCheckOut = totalPunches === 1;
     const added = enqueueOfflineCheckIn({
       id: crypto.randomUUID(),
       employee_id: employee.id,
@@ -143,11 +229,17 @@ export async function recordKioskAttendanceViaRpc(
       location: location ?? null,
       recorded_at: timestamp,
     });
+    if (!added) {
+      return {
+        action: "cooldown",
+        message: `${employee.full_name} already scanned offline recently.`,
+      };
+    }
     return {
-      action: added ? "check_in" : "cooldown",
-      message: added
-        ? `Saved offline for ${employee.full_name} — will auto-sync when online.`
-        : `${employee.full_name} already scanned offline recently.`,
+      action: isCheckOut ? "check_out" : "check_in",
+      message: isCheckOut
+        ? `Saved offline check-out for ${employee.full_name} — will auto-sync when online.`
+        : `Saved offline check-in for ${employee.full_name} — will auto-sync when online.`,
     };
   };
 
@@ -183,6 +275,12 @@ export async function recordKioskAttendanceViaRpc(
     message: string;
   };
 
+  if (res.action === "check_in") {
+    setRecentKioskPunchState(employee.id, punchDateIst, "checked_in", timestamp);
+  } else if (res.action === "check_out" || res.action === "already_completed") {
+    setRecentKioskPunchState(employee.id, punchDateIst, "completed", timestamp);
+  }
+
   if (res.action === "check_in" && res.status === "late" && typeof window !== "undefined") {
     void dispatchPushAlert({
       eventType: "late_alert",
@@ -202,15 +300,25 @@ export async function recordKioskAttendanceViaRpc(
 
 export async function syncOfflineKioskQueue(
   deviceToken: string
-): Promise<{ synced: number; remaining: number; failed: number }> {
+): Promise<{
+  synced: number;
+  remaining: number;
+  failed: number;
+  failedItems: FailedOfflineCheckIn[];
+}> {
   const queue = getOfflineQueue();
+  const deadLetter = getFailedOfflineQueue();
   if (queue.length === 0) {
-    return { synced: 0, remaining: 0, failed: getFailedOfflineQueue().length };
+    return {
+      synced: 0,
+      remaining: 0,
+      failed: deadLetter.length,
+      failedItems: deadLetter,
+    };
   }
 
   let synced = 0;
   const remaining: OfflineKioskCheckIn[] = [];
-  const deadLetter = getFailedOfflineQueue();
 
   for (const item of queue) {
     try {
@@ -241,8 +349,16 @@ export async function syncOfflineKioskQueue(
         }
         throw error;
       }
-      synced += 1;
       const res = data as { action?: string; status?: string; message?: string } | null;
+      if (res?.action === "already_completed" || res?.action === "cooldown") {
+        deadLetter.push({
+          ...item,
+          error: res.message || `Offline punch skipped (${res.action}).`,
+          failed_at: new Date().toISOString(),
+        });
+        continue;
+      }
+      synced += 1;
       if (res?.action === "check_in" && res?.status === "late" && typeof window !== "undefined") {
         void dispatchPushAlert({
           eventType: "late_alert",
@@ -266,9 +382,15 @@ export async function syncOfflineKioskQueue(
     }
   }
 
+  const trimmedDeadLetter = deadLetter.slice(-50);
   writeLocal(KIOSK_OFFLINE_QUEUE_KEY, remaining);
-  writeLocal(KIOSK_OFFLINE_FAILED_KEY, deadLetter.slice(-50));
-  return { synced, remaining: remaining.length, failed: deadLetter.length };
+  writeLocal(KIOSK_OFFLINE_FAILED_KEY, trimmedDeadLetter);
+  return {
+    synced,
+    remaining: remaining.length,
+    failed: trimmedDeadLetter.length,
+    failedItems: trimmedDeadLetter,
+  };
 }
 
 export async function listAttendanceRange(
@@ -353,10 +475,18 @@ export function computeLateness(
   }
   const ref = referenceDate ?? new Date();
   const [hours = 6, minutes = 0] = shiftStart.split(":").map(Number);
-  const scheduled = new Date(ref);
-  scheduled.setHours(hours, minutes, 0, 0);
+  const hhmm = `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}`;
+  const istDateStr = getIstDateString(ref);
+  let scheduledMs = new Date(toIstIso(istDateStr, hhmm, false)).getTime();
 
-  const diffMins = Math.floor((ref.getTime() - scheduled.getTime()) / 60000);
+  // Handle overnight shifts when checking in after midnight (e.g. 22:00 shift, 00:15 arrival)
+  if (scheduledMs - ref.getTime() > 12 * 60 * 60 * 1000) {
+    scheduledMs = new Date(
+      toIstIso(addDaysToIsoDate(istDateStr, -1), hhmm, false)
+    ).getTime();
+  }
+
+  const diffMins = Math.floor((ref.getTime() - scheduledMs) / 60000);
   if (diffMins > graceMinutes) {
     return { status: "late", lateMinutes: diffMins };
   }
@@ -748,12 +878,21 @@ export async function deactivateEmployee(id: string): Promise<void> {
       { p_employee_id: id }
     );
     if (!rpcError) return;
-    // Fallback if migration has not yet been applied
+    const msg = (rpcError.message || "").toLowerCase();
+    const isMissingRpc =
+      rpcError.code === "42883" ||
+      rpcError.code === "PGRST202" ||
+      msg.includes("could not find the function");
+    if (!isMissingRpc) {
+      throw new Error(rpcError.message);
+    }
+    // Fallback only if migration has not yet been applied
     const { error } = await supabase
       .from("employees")
       .update({ is_active: false, face_descriptors: [] })
       .eq("id", id);
     if (error) throw new Error(error.message);
+    await recordAuditEntry("deactivate_employee", id, { fallback: true });
     return;
   }
   const employees = readLocal<Employee>(LOCAL_EMPLOYEES_KEY).map((e) =>
@@ -857,10 +996,11 @@ export async function markNotificationRead(id: string): Promise<void> {
       { p_id: id }
     );
     if (rpcError) {
-      await supabase
+      const { error } = await supabase
         .from("notification_logs")
         .update({ is_read: true })
         .eq("id", id);
+      if (error) throw new Error(error.message);
     }
     return;
   }
@@ -882,7 +1022,8 @@ export async function markAllNotificationsRead(
     if (employeeId) {
       query = query.eq("employee_id", employeeId);
     }
-    await query;
+    const { error } = await query;
+    if (error) throw new Error(error.message);
     return;
   }
   const items = readLocal<NotificationLog>(LOCAL_NOTIFICATIONS_KEY).map((n) =>
@@ -1102,6 +1243,7 @@ export async function recordFaceAttendance(
   location?: GeoLocationData | null
 ): Promise<AttendanceActionResult> {
   const today = getTodayDateString();
+  const yesterday = addDaysToIsoDate(today, -1);
   const nowIso = new Date().toISOString();
   const supabase = getSupabaseClient();
 
@@ -1116,6 +1258,48 @@ export async function recordFaceAttendance(
     if (fetchError) throw new Error(fetchError.message);
 
     if (!existing) {
+      // Support overnight shift checkout from yesterday (within 18h window)
+      const { data: openYesterday, error: yestError } = await supabase
+        .from("attendance_logs")
+        .select("*")
+        .eq("employee_id", employee.id)
+        .eq("attendance_date", yesterday)
+        .is("check_out_at", null)
+        .maybeSingle();
+      if (yestError) throw new Error(yestError.message);
+
+      if (
+        openYesterday &&
+        Date.now() - new Date(openYesterday.check_in_at).getTime() <=
+          18 * 3600 * 1000
+      ) {
+        const elapsedMs =
+          Date.now() - new Date(openYesterday.check_in_at).getTime();
+        if (elapsedMs < CHECKOUT_COOLDOWN_MS) {
+          const minsLeft = Math.ceil(
+            (CHECKOUT_COOLDOWN_MS - elapsedMs) / 60000
+          );
+          return {
+            action: "cooldown",
+            log: openYesterday as AttendanceLog,
+            message: `${employee.full_name} already checked in. Check-out unlocks in ~${minsLeft} min.`,
+          };
+        }
+        const { data: updatedYest, error: updateYestError } = await supabase
+          .from("attendance_logs")
+          .update({ check_out_at: nowIso })
+          .eq("id", openYesterday.id)
+          .is("check_out_at", null)
+          .select("*")
+          .single();
+        if (updateYestError) throw new Error(updateYestError.message);
+        return {
+          action: "check_out",
+          log: updatedYest as AttendanceLog,
+          message: `Checked out ${employee.full_name}. Have a great day!`,
+        };
+      }
+
       const graceMins = await fetchLateGraceMinutes();
       const isExempt = Boolean(employee.late_alert_exempt);
       const { status, lateMinutes } = computeLateness(
@@ -1182,6 +1366,7 @@ export async function recordFaceAttendance(
       .from("attendance_logs")
       .update({ check_out_at: nowIso })
       .eq("id", existing.id)
+      .is("check_out_at", null)
       .select("*")
       .single();
     if (updateError) throw new Error(updateError.message);
@@ -1195,9 +1380,22 @@ export async function recordFaceAttendance(
 
   // Local Demo Fallback
   const logs = readLocal<AttendanceLog>(LOCAL_LOGS_KEY);
-  const existingIndex = logs.findIndex(
+  let existingIndex = logs.findIndex(
     (l) => l.employee_id === employee.id && l.attendance_date === today
   );
+
+  if (existingIndex === -1) {
+    const yestIndex = logs.findIndex(
+      (l) =>
+        l.employee_id === employee.id &&
+        l.attendance_date === yesterday &&
+        !l.check_out_at &&
+        Date.now() - new Date(l.check_in_at).getTime() <= 18 * 3600 * 1000
+    );
+    if (yestIndex !== -1) {
+      existingIndex = yestIndex;
+    }
+  }
 
   if (existingIndex === -1) {
     const graceMins = await fetchLateGraceMinutes();
@@ -1565,6 +1763,14 @@ export async function manualUpsertAttendanceLog(input: {
   status_override?: AttendanceStatus | "auto";
   notes?: string;
 }): Promise<AttendanceLog> {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.attendance_date)) {
+    throw new Error("Invalid attendance date format.");
+  }
+  const todayIst = getIstDateString();
+  if (input.attendance_date > todayIst) {
+    throw new Error("Cannot log or edit attendance for a future date.");
+  }
+
   const checkInIso = toIstIso(input.attendance_date, input.check_in_time, false);
   const checkOutIso =
     input.check_out_time && input.check_out_time.trim()
@@ -1575,13 +1781,25 @@ export async function manualUpsertAttendanceLog(input: {
         )
       : null;
 
-  if (
-    checkOutIso &&
-    new Date(checkOutIso).getTime() <= new Date(checkInIso).getTime()
-  ) {
-    throw new Error(
-      "Check-out time must be after check-in time (enable Overnight +1 day for night shifts)."
-    );
+  const checkInMs = new Date(checkInIso).getTime();
+  if (Number.isNaN(checkInMs)) {
+    throw new Error("Invalid check-in time.");
+  }
+  if (checkOutIso) {
+    const checkOutMs = new Date(checkOutIso).getTime();
+    if (Number.isNaN(checkOutMs)) {
+      throw new Error("Invalid check-out time.");
+    }
+    if (checkOutMs <= checkInMs) {
+      throw new Error(
+        "Check-out time must be after check-in time (enable Overnight +1 day for night shifts)."
+      );
+    }
+    if ((checkOutMs - checkInMs) / 3600000 > 24) {
+      throw new Error(
+        "Shift duration cannot exceed 24 hours. Please verify check-in/check-out times and Overnight +1 day."
+      );
+    }
   }
 
   const graceMins = await fetchLateGraceMinutes();
@@ -1621,23 +1839,35 @@ export async function manualUpsertAttendanceLog(input: {
     if (error) throw new Error(error.message);
     saved = data as AttendanceLog;
   } else {
+    const { data: existingLog, error: existingErr } = await supabase
+      .from("attendance_logs")
+      .select("id, entry_method")
+      .eq("employee_id", input.employee.id)
+      .eq("attendance_date", input.attendance_date)
+      .maybeSingle();
+    if (existingErr) throw new Error(existingErr.message);
+    if (existingLog) {
+      throw new Error(
+        existingLog.entry_method === "face_kiosk"
+          ? `A kiosk attendance punch already exists for ${input.employee.full_name} on ${input.attendance_date}. Edit that log directly instead of creating a new entry.`
+          : `An attendance log already exists for ${input.employee.full_name} on ${input.attendance_date}. Edit the existing log instead.`
+      );
+    }
+
     const { data, error } = await supabase
       .from("attendance_logs")
-      .upsert(
-        {
-          employee_id: input.employee.id,
-          attendance_date: input.attendance_date,
-          check_in_at: checkInIso,
-          check_out_at: checkOutIso,
-          status,
-          late_minutes: lateMinutes,
-          confidence_score: null,
-          hub_location: input.employee.hub_location,
-          entry_method: "manual_admin",
-          notes: cleanNotes,
-        },
-        { onConflict: "employee_id,attendance_date" }
-      )
+      .insert({
+        employee_id: input.employee.id,
+        attendance_date: input.attendance_date,
+        check_in_at: checkInIso,
+        check_out_at: checkOutIso,
+        status,
+        late_minutes: lateMinutes,
+        confidence_score: null,
+        hub_location: input.employee.hub_location,
+        entry_method: "manual_admin",
+        notes: cleanNotes,
+      })
       .select("*")
       .single();
     if (error) throw new Error(error.message);
@@ -1816,24 +2046,27 @@ async function listAllEmployeesForPayroll(): Promise<Employee[]> {
   return readLocal<Employee>(LOCAL_EMPLOYEES_KEY).map(normalizeEmployee);
 }
 
-function listIsoDatesBetween(startDate: string, endDate: string): string[] {
+function listIsoDatesBetween(
+  startDate: string,
+  endDate: string
+): { dates: string[]; truncated: boolean } {
   const dates: string[] = [];
   const [sy, sm, sd] = startDate.split("-").map(Number);
   const [ey, em, ed] = endDate.split("-").map(Number);
-  const cursor = new Date(sy, (sm || 1) - 1, sd || 1);
-  const end = new Date(ey, (em || 1) - 1, ed || 1);
-  if (cursor > end) return dates;
+  const cursor = new Date(Date.UTC(sy, (sm || 1) - 1, sd || 1));
+  const end = new Date(Date.UTC(ey, (em || 1) - 1, ed || 1));
+  if (cursor > end) return { dates, truncated: false };
 
   let guard = 0;
   while (cursor <= end && guard < 370) {
-    const y = cursor.getFullYear();
-    const m = String(cursor.getMonth() + 1).padStart(2, "0");
-    const d = String(cursor.getDate()).padStart(2, "0");
+    const y = cursor.getUTCFullYear();
+    const m = String(cursor.getUTCMonth() + 1).padStart(2, "0");
+    const d = String(cursor.getUTCDate()).padStart(2, "0");
     dates.push(`${y}-${m}-${d}`);
-    cursor.setDate(cursor.getDate() + 1);
+    cursor.setUTCDate(cursor.getUTCDate() + 1);
     guard += 1;
   }
-  return dates;
+  return { dates, truncated: cursor <= end };
 }
 
 export async function buildPayrollExportData(
@@ -1842,6 +2075,8 @@ export async function buildPayrollExportData(
 ): Promise<{
   summary: PayrollSummaryRow[];
   detailed: PayrollDetailedRow[];
+  truncated: boolean;
+  warning?: string;
 }> {
   if (startDate > endDate) {
     throw new Error("From Date must be on or before To Date.");
@@ -1868,7 +2103,13 @@ export async function buildPayrollExportData(
     (e) => e.is_active || activeLogEmpIds.has(e.id)
   );
 
-  const allDates = listIsoDatesBetween(startDate, endDate);
+  const { dates: allDates, truncated } = listIsoDatesBetween(
+    startDate,
+    endDate
+  );
+  const warning = truncated
+    ? "Date range exceeds 370 days and was truncated to the first 370 days."
+    : undefined;
   const companyHolidayDates = new Set(
     leaves.filter((l) => l.scope === "company").map((l) => l.leave_date)
   );
@@ -1895,6 +2136,7 @@ export async function buildPayrollExportData(
       ? getIstDateString(new Date(emp.created_at))
       : startDate;
     let scheduledDays = 0;
+    let uniquePresentDays = 0;
     let hubPresentDays = 0;
     let approvedRemoteDays = 0;
     let halfDays = 0;
@@ -1923,35 +2165,40 @@ export async function buildPayrollExportData(
       const empLeave = leaveByEmpDate.get(key);
       const isHoliday = companyHolidayDates.has(dateStr);
 
-      if (hub) {
-        hubPresentDays += 1;
-        if (hub.status === "half_day") halfDays += 1;
-        if (hub.status === "late") {
-          timesLate += 1;
-          totalLateMinutes += hub.late_minutes ?? 0;
+      if (hub || remote) {
+        uniquePresentDays += 1;
+        let dayWorkedHours = 0;
+        if (hub) {
+          hubPresentDays += 1;
+          if (hub.status === "half_day") halfDays += 1;
+          if (hub.status === "late") {
+            timesLate += 1;
+            totalLateMinutes += hub.late_minutes ?? 0;
+          }
+          if (!hub.check_out_at && dateStr < todayIst) {
+            missingCheckOutDays += 1;
+          }
+          dayWorkedHours += computeWorkedHours(hub.check_in_at, hub.check_out_at);
         }
-        if (!hub.check_out_at && dateStr < todayIst) {
-          missingCheckOutDays += 1;
+        if (remote) {
+          approvedRemoteDays += 1;
+          if (!hub && remote.status === "half_day") halfDays += 1;
+          if (remote.status === "late") {
+            timesLate += 1;
+            totalLateMinutes += remote.late_minutes ?? 0;
+          }
+          if (!remote.check_out_at && dateStr < todayIst) {
+            missingCheckOutDays += 1;
+          }
+          dayWorkedHours += computeWorkedHours(
+            remote.check_in_at,
+            remote.check_out_at
+          );
         }
-        const worked = computeWorkedHours(hub.check_in_at, hub.check_out_at);
-        totalHoursWorked += worked;
-        if (worked > shiftHours) overtimeHours += worked - shiftHours;
-      } else if (remote) {
-        approvedRemoteDays += 1;
-        if (remote.status === "half_day") halfDays += 1;
-        if (remote.status === "late") {
-          timesLate += 1;
-          totalLateMinutes += remote.late_minutes ?? 0;
+        totalHoursWorked += dayWorkedHours;
+        if (dayWorkedHours > shiftHours) {
+          overtimeHours += dayWorkedHours - shiftHours;
         }
-        if (!remote.check_out_at && dateStr < todayIst) {
-          missingCheckOutDays += 1;
-        }
-        const worked = computeWorkedHours(
-          remote.check_in_at,
-          remote.check_out_at
-        );
-        totalHoursWorked += worked;
-        if (worked > shiftHours) overtimeHours += worked - shiftHours;
       } else if (isBeforeJoin || isFuture) {
         // Do not penalize new joiners before their start date or future days
         continue;
@@ -1971,8 +2218,7 @@ export async function buildPayrollExportData(
     const payableDays = Number(
       Math.max(
         0,
-        hubPresentDays +
-          approvedRemoteDays +
+        uniquePresentDays +
           paidLeaveOrHolidayDays -
           halfDays * 0.5
       ).toFixed(1)
@@ -2113,7 +2359,7 @@ export async function buildPayrollExportData(
       : a.fullName.localeCompare(b.fullName)
   );
 
-  return { summary, detailed };
+  return { summary, detailed, truncated, warning };
 }
 
 export async function getEmployeeProfileHistory(

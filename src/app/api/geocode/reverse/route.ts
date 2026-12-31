@@ -5,6 +5,27 @@ export const runtime = "nodejs";
 
 const GEOCODE_CACHE = new Map<string, { label: string; expiresAt: number }>();
 const CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutes
+const GEOCODE_RATE_LIMIT = new Map<string, number[]>();
+const RATE_WINDOW_MS = 60 * 1000; // 1 minute
+const MAX_CALLS_PER_MINUTE = 30;
+
+function isGeocodeRateLimited(callerKey: string): boolean {
+  const now = Date.now();
+  const recent = (GEOCODE_RATE_LIMIT.get(callerKey) ?? []).filter(
+    (ts) => now - ts < RATE_WINDOW_MS
+  );
+  if (recent.length >= MAX_CALLS_PER_MINUTE) {
+    GEOCODE_RATE_LIMIT.set(callerKey, recent);
+    return true;
+  }
+  recent.push(now);
+  GEOCODE_RATE_LIMIT.set(callerKey, recent);
+  if (GEOCODE_RATE_LIMIT.size > 500) {
+    const firstKey = GEOCODE_RATE_LIMIT.keys().next().value;
+    if (firstKey) GEOCODE_RATE_LIMIT.delete(firstKey);
+  }
+  return false;
+}
 
 export async function GET(request: Request) {
   try {
@@ -35,21 +56,50 @@ export async function GET(request: Request) {
     });
 
     let authorized = false;
+    let callerKey = "";
     if (bearerToken) {
       const { data } = await supabase.auth.getUser(bearerToken);
-      if (data?.user) authorized = true;
+      if (data?.user) {
+        const { data: prof } = await supabase
+          .from("profiles")
+          .select("is_active, approval_status")
+          .eq("id", data.user.id)
+          .maybeSingle();
+        const profile = prof as {
+          is_active?: boolean;
+          approval_status?: string;
+        } | null;
+        if (
+          profile &&
+          profile.is_active === true &&
+          profile.approval_status === "approved"
+        ) {
+          authorized = true;
+          callerKey = `user:${data.user.id}`;
+        }
+      }
     }
     if (!authorized && kioskToken) {
       const { data } = await supabase.rpc("verify_kiosk_token", {
         p_token: kioskToken,
       });
-      if ((data as { valid?: boolean } | null)?.valid) authorized = true;
+      if ((data as { valid?: boolean } | null)?.valid) {
+        authorized = true;
+        callerKey = `kiosk:${kioskToken.slice(0, 12)}`;
+      }
     }
 
     if (!authorized) {
       return NextResponse.json(
         { error: "Unauthorized request." },
         { status: 401 }
+      );
+    }
+
+    if (isGeocodeRateLimited(callerKey)) {
+      return NextResponse.json(
+        { error: "Too many geocode requests. Please wait a moment." },
+        { status: 429 }
       );
     }
 
